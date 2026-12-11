@@ -139,7 +139,7 @@ async function sync() {
     }
     S.lastSync = nowISO(); await DB.put('meta', { k: 'lastSync', v: S.lastSync });
     S.pending = (await DB.all('outbox')).length;
-    if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u) { S.me = u; ls.set('epp_me', { id: u.id }); } }
+    if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u) { S.me = u; ls.set('epp_me', { id: u.id, pin: S.pin }); } }
   } catch (e) {
     S.syncErr = navigator.onLine ? 'Sin respuesta del servidor; se reintentará en unos segundos.' : '';
     bgSync(); queueSync(30000);
@@ -906,6 +906,7 @@ function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.classNa
   await loadLocal();
   const sess = ls.get('epp_me', null);
   if (sess) { const u = S.Usuarios.find(x => x.id === sess.id); if (u) { S.me = u; S.pin = sess.pin || null; } }
+  if (S.me && !S.pin) { S.me = null; S.loginMsg = 'Por seguridad, confirma tu PIN. Lo que tengas pendiente se enviará al entrar.'; }
   if (S.me) await EPPSync.setSession(S.me.nombre, S.pin);
   render();
   sync();
