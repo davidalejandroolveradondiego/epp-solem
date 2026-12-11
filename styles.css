@@ -203,3 +203,8 @@ img.broken{background:var(--card);color:transparent;min-height:60px;min-width:60
 .camb{display:flex;justify-content:center;align-items:center;gap:14px;padding:14px 12px calc(14px + env(safe-area-inset-bottom));background:#111}
 .shot{width:72px;height:72px;border-radius:50%;border:5px solid #fff;background:var(--ortiz)}
 .fotorow img{width:120px;height:auto;object-fit:contain}
+.flbar{display:grid;grid-template-columns:2fr 1.2fr 1fr 1fr auto;gap:10px;align-items:end;margin:0 0 4px}
+.flbar .f{margin:0}
+.flbar select,.flbar input{width:100%;min-width:0}
+.flnote{margin:2px 0 10px}
+@media (max-width:700px){.flbar{grid-template-columns:1fr 1fr}.flbar .f:nth-child(-n+2){grid-column:1/-1}.flbar [data-flclear]{grid-column:1/-1}}

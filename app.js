@@ -518,16 +518,53 @@ function statusPill(h) {
   const cls = h.estatus === 'Cerrado' ? 'pB' : h.estatus === 'Por verificar' ? 'pV' : v ? 'pM' : h.estatus === 'En proceso' ? 'pR' : 'pA';
   return `<span class="pill ${cls}">${v ? 'Vencido · ' : ''}${esc(h.estatus)}</span>`;
 }
+
+/* ---------------- filtros por empresa / mes / rango ---------------- */
+const fl = key => (S.fl = S.fl || {}, S.fl[key] = S.fl[key] || { emp: '', mes: '', desde: '', hasta: '' });
+const empresaDe = r => r.empresa || ((S.Inspecciones.find(i => i.id === r.inspeccion_id) || {}).empresa) || '';
+function empresasDe(rows) { const m = new Map(); rows.forEach(r => { const e = String(empresaDe(r)).trim(); if (e && !m.has(norm(e))) m.set(norm(e), e); }); return [...m.values()].sort((a, b) => a.localeCompare(b)); }
+function passFl(f, r, fecha) {
+  if (f.emp && norm(empresaDe(r)) !== norm(f.emp)) return false;
+  const d = String(fecha || '').slice(0, 10);
+  if (f.desde && (!d || d < f.desde)) return false;
+  if (f.hasta && (!d || d > f.hasta)) return false;
+  return true;
+}
+function flBar(key, rows, dateLabel) {
+  const f = fl(key), emps = empresasDe(rows), on = f.emp || f.desde || f.hasta;
+  return `<div class="flbar" data-fl="${key}">
+    <label class="f">Empresa<select data-k="emp"><option value="">Todas</option>${emps.map(e => `<option ${norm(e) === norm(f.emp) ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></label>
+    <label class="f">Mes<input type="month" data-k="mes" value="${esc(f.mes)}"></label>
+    <label class="f">Desde<input type="date" data-k="desde" value="${esc(f.desde)}"></label>
+    <label class="f">Hasta<input type="date" data-k="hasta" value="${esc(f.hasta)}"></label>
+    <button class="btn sm" data-flclear ${on ? '' : 'disabled'}>Limpiar filtros</button>
+  </div><p class="mut sm flnote">Las fechas se aplican a la ${dateLabel}.</p>`;
+}
+function bindFl(key, rerender) {
+  const box = $(`[data-fl="${key}"]`); if (!box) return; const f = fl(key);
+  box.querySelectorAll('[data-k]').forEach(el => el.onchange = () => {
+    const k = el.dataset.k, v = el.value;
+    if (k === 'mes') { f.mes = v; if (v) { const [y, m] = v.split('-').map(Number); f.desde = `${v}-01`; f.hasta = `${v}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; } else { f.desde = f.hasta = ''; } }
+    else if (k === 'emp') f.emp = v;
+    else { f[k] = v; f.mes = ''; if (f.desde && f.hasta && f.desde > f.hasta) { const t = f.desde; f.desde = f.hasta; f.hasta = t; } }
+    rerender();
+  });
+  box.querySelector('[data-flclear]').onclick = () => { Object.assign(f, { emp: '', mes: '', desde: '', hasta: '' }); rerender(); };
+}
+
 function renderHallazgos() {
-  const st = hallStats();
-  const cnt = { pend: st.pend, venc: st.vencidos, verif: st.verif, cerr: st.cerr, todos: live('Hallazgos').length };
+  const all = live('Hallazgos'), f = fl('hall');
+  const base = all.filter(h => passFl(f, h, h.fecha_deteccion));
+  const cnt = { pend: 0, venc: 0, verif: 0, cerr: 0, todos: base.length }; for (const k of ['pend', 'venc', 'verif', 'cerr']) cnt[k] = base.filter(h => hMatch(h, k)).length;
   const q = (S.hQuery || '').toLowerCase();
-  const list = live('Hallazgos').filter(h => hMatch(h, S.hFilter))
+  const list = base.filter(h => hMatch(h, S.hFilter))
     .filter(h => !q || [h.equipo, h.trabajador, h.folio, h.inspeccion_folio, h.empresa, h.supervisor, h.descripcion].join(' ').toLowerCase().includes(q))
     .sort((a, b) => S.hFilter === 'cerr' ? String(b.fecha_verificacion).localeCompare(a.fecha_verificacion) : String(a.fecha_compromiso).localeCompare(b.fecha_compromiso));
   $('#main').innerHTML = `<section class="view wide">
     <div class="chips filt">${H_FILTERS.map(([k, t]) => `<button class="chip ${S.hFilter === k ? 'on' : ''} ${k === 'venc' && cnt.venc ? 'alert' : ''}" data-f="${k}">${t} <span class="n">${cnt[k]}</span></button>`).join('')}</div>
+    ${flBar('hall', all, 'fecha en que se detectó el hallazgo')}
     <input class="search" id="hq" placeholder="Buscar por equipo, trabajador, folio…" value="${esc(S.hQuery || '')}">
+    <p class="mut sm">${list.length} hallazgo(s) en esta lista</p>
     ${list.length ? `<div class="cards">${list.map(h => `<button class="hcard" data-h="${esc(h.id)}">
         ${h.foto ? `<img src="${esc(photoSrc(h.foto))}" alt="" loading="lazy">` : '<div class="noimg">Sin foto</div>'}
         <div class="hc"><div class="hrow"><b>${esc(h.equipo)}</b>${statusPill(h)}</div>
@@ -537,6 +574,7 @@ function renderHallazgos() {
       : `<p class="empty">No hay hallazgos en esta lista.</p>`}
   </section>`;
   $$('[data-f]').forEach(b => b.onclick = () => { S.hFilter = b.dataset.f; renderHallazgos(); });
+  bindFl('hall', renderHallazgos);
   $('#hq').oninput = e => { S.hQuery = e.target.value; const p = e.target.selectionStart; renderHallazgos(); const n = $('#hq'); n.focus(); n.setSelectionRange(p, p); };
   $$('[data-h]').forEach(b => b.onclick = () => openHallazgo(b.dataset.h));
 }
@@ -641,16 +679,19 @@ function hEliminar(h) {
 /* ---------------- historial ---------------- */
 function counts(r) { const c = { B: 0, R: 0, M: 0, 'N/A': 0 }; ITEMS.forEach(([k]) => { if (c[r[k]] != null) c[r[k]]++; }); return c; }
 function renderHistorial() {
-  const q = (S.iQuery || '').toLowerCase();
-  const list = live('Inspecciones').filter(r => !q || [r.folio, r.trabajador, r.empresa, r.puesto, r.supervisor, r.planta, r.fecha].join(' ').toLowerCase().includes(q))
+  const q = (S.iQuery || '').toLowerCase(), all = live('Inspecciones'), f = fl('hist');
+  const list = all.filter(r => passFl(f, r, r.fecha)).filter(r => !q || [r.folio, r.trabajador, r.empresa, r.puesto, r.supervisor, r.planta, r.fecha].join(' ').toLowerCase().includes(q))
     .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
   $('#main').innerHTML = `<section class="view wide">
+    ${flBar('hist', all, 'fecha de la inspección')}
     <input class="search" id="iq" placeholder="Buscar por trabajador, empresa, supervisor, folio, fecha…" value="${esc(S.iQuery || '')}">
+    <p class="mut sm">${list.length} de ${all.length} inspección(es)</p>
     ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${isCoord() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
       ${list.map(r => { const c = counts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-i="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.trabajador)}</td><td>${esc(r.empresa)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
         <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td>${isCoord() ? `<td><button class="btn sm pri" data-pdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
-    </tbody></table></div>` : `<p class="empty">Aún no hay inspecciones registradas.</p>`}
+    </tbody></table></div>` : `<p class="empty">${all.length ? 'Ninguna inspección coincide con los filtros.' : 'Aún no hay inspecciones registradas.'}</p>`}
   </section>`;
+  bindFl('hist', renderHistorial);
   $('#iq').oninput = e => { S.iQuery = e.target.value; const p = e.target.selectionStart; renderHistorial(); const n = $('#iq'); n.focus(); n.setSelectionRange(p, p); };
   $$('[data-pdf]').forEach(b => b.onclick = e => { e.stopPropagation(); informe(S.Inspecciones.find(x => x.id === b.dataset.pdf)); });
   $$('[data-i]').forEach(tr => { tr.onclick = () => openInspeccion(tr.dataset.i); tr.onkeydown = e => { if (e.key === 'Enter') openInspeccion(tr.dataset.i); }; });
