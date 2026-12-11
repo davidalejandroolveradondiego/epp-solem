@@ -217,7 +217,13 @@ function render() {
   $('#who').innerHTML = `${esc(S.me.nombre)} · ${isCoord() ? 'Coordinador' : 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
   $('#logout').onclick = logout;
   document.body.dataset.view = S.view;
-  ({ nueva: renderForm, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view]();
+  const fn = ({ nueva: renderForm, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
+  try { fn(); }
+  catch (e) {
+    console.error(e);
+    if (S.view === 'nueva') { try { ls.set('epp_draft', null); localStorage.removeItem('epp_draft'); F = blankForm(); fn(); return; } catch (e2) { console.error(e2); } }
+    $('#main').innerHTML = `<section class="view"><p class="empty">No se pudo mostrar esta pantalla. <button class="btn" onclick="location.reload()">Recargar</button></p></section>`;
+  }
 }
 window.addEventListener('hashchange', () => { if (S.view === 'nueva' && formDirty()) saveDraft(); render(); });
 window.addEventListener('online', () => { status(); queueSync(200); });
@@ -255,6 +261,7 @@ function suggestions(field) {
 
 function renderForm() {
   if (!F) F = ls.get('epp_draft', null) || blankForm();
+  F = Object.assign(blankForm(), F); for (const k of ['rate', 'obs', 'foto', 'dias']) if (!F[k] || typeof F[k] !== 'object') F[k] = {};
   const editing = !!F.id;
   $('#main').innerHTML = `<section class="view form">
     ${editing ? `<div class="banner">Editando la inspección <b>${esc(F.folio)}</b> <button class="lnk" id="cancelEdit">Cancelar edición</button></div>` : ''}
