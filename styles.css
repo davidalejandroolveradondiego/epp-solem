@@ -16,17 +16,19 @@ button{cursor:pointer}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .scroll{overflow-x:auto}
 
-/* header */
-header{background:var(--char);color:#fff}
-.tape{height:12px;background:repeating-linear-gradient(-45deg,var(--hv) 0 14px,#1d1f22 14px 28px)}
-.hd{padding:18px 0 0;display:flex;gap:14px;align-items:center}
-.hd svg{flex:none;width:50px;height:50px}
-.hd h1{font-size:clamp(28px,6vw,42px);color:#fff}
-.hd p{margin:4px 0 0;color:#c9ced4;font-size:14px}
-nav{display:flex;gap:2px;margin-top:16px;overflow-x:auto;scrollbar-width:none}
-nav a{flex:none;color:#d6dade;text-decoration:none;font-weight:600;padding:11px 14px;border-radius:8px 8px 0 0;min-height:44px;font-size:15px}
-nav a.on{background:var(--bg);color:var(--ink)}
-nav .ct{display:inline-block;min-width:22px;padding:0 6px;margin-left:6px;border-radius:11px;background:var(--m);color:#fff;font-size:13px;text-align:center}
+/* header (marca Ortiz: rojo #be1e37 y gris #3a3a3a) */
+:root{--ortiz:#be1e37;--ogray:#3a3a3a}
+header{background:#fff;color:var(--ogray)}
+.brand{border-bottom:4px solid var(--ortiz)}
+.brandin{display:flex;gap:16px;align-items:center;padding-top:10px;padding-bottom:10px}
+.logo{height:54px;width:auto;flex:none}
+.brand h1{font-size:clamp(24px,5.4vw,38px);color:var(--ogray)}
+.brand p{margin:2px 0 0;color:#6b6f73;font-size:14px}
+.navbar{background:var(--ogray)}
+nav{display:flex;gap:2px;padding-top:8px;overflow-x:auto;scrollbar-width:none}
+nav a{flex:none;color:#e3e5e7;text-decoration:none;font-weight:600;padding:11px 14px;border-radius:8px 8px 0 0;min-height:44px;font-size:15px}
+nav a.on{background:var(--bg);color:var(--ortiz)}
+nav .ct{display:inline-block;min-width:22px;padding:0 6px;margin-left:6px;border-radius:11px;background:var(--ortiz);color:#fff;font-size:13px;text-align:center}
 .topline{display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;font-size:13px;color:var(--mut);padding-top:8px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--b)}
 .dot.off{background:#9aa0a6}.dot.warn{background:var(--r)}
@@ -52,7 +54,7 @@ input[readonly]{background:var(--card)}
 
 /* secciones e items */
 .sec{margin-top:18px}
-.sechd{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:6px;border-bottom:3px solid var(--hv)}
+.sechd{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:6px;border-bottom:3px solid var(--ortiz)}
 .sechd h2{font-size:24px}
 .sechd .row{flex-wrap:nowrap;flex:none}
 .sec>h3{font-size:20px;margin-bottom:4px}
@@ -106,7 +108,7 @@ tbody tr[data-i]{cursor:pointer}tbody tr[data-i]:hover{background:#fafafa}
 
 /* modal */
 #modalWrap{position:fixed;inset:0;background:rgba(20,22,25,.55);z-index:20;display:grid;place-items:center;padding:12px}
-#modal{width:min(720px,100%);max-height:calc(100vh - 24px);overflow:auto;background:#fff;border-radius:12px;border-top:6px solid var(--hv)}
+#modal{width:min(720px,100%);max-height:calc(100vh - 24px);overflow:auto;background:#fff;border-radius:12px;border-top:6px solid var(--ortiz)}
 .mbox{padding:18px}
 .mbox h2{font-size:26px}.mbox h3{font-size:19px;margin:16px 0 6px}
 .mbox label.f,.mbox div.f{margin-top:12px}
@@ -169,3 +171,17 @@ tbody tr[data-i]{cursor:pointer}tbody tr[data-i]:hover{background:#fafafa}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 img.broken{background:var(--card);color:transparent;min-height:60px;min-width:60px}
+
+/* firmas */
+.sig{margin-top:14px}
+.sighd{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.sigpad{position:relative;height:150px;border:1px dashed #9aa0a6;border-radius:8px;background:#fff;touch-action:none}
+.sigpad canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.sigpad img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.sighint{position:absolute;inset:auto 0 12px;text-align:center;color:#9aa0a6;pointer-events:none;font-size:14px}
+.signame{border-top:1px solid var(--ink);margin:4px 30px 0;text-align:center;font-size:14px;padding-top:4px}
+.sig.bad{padding:6px}
+.sigimg{width:200px;background:#fff}
+.ubtn.sel{border-color:var(--ortiz);box-shadow:0 0 0 2px var(--ortiz)}
+.pinin{max-width:180px}
+@media (max-width:640px){.adduser{flex-wrap:wrap}.pinin{max-width:none}.logo{height:42px}.brandin{gap:10px}}

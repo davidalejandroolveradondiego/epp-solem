@@ -29,6 +29,8 @@ const folio = p => { const d = new Date(); return `${p}-${String(d.getFullYear()
 const nowISO = () => new Date().toISOString();
 const daysBetween = (a, b) => { const A = new Date(a + 'T00:00:00'), B = new Date(b + 'T00:00:00'); return Math.round((B - A) / 864e5); };
 async function sha256(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+const pinHash = (id, pin) => sha256('epp:' + id + ':' + pin);
+async function pinOk(u, pin) { if (!u.pin_hash || !pin) return false; return u.pin_hash === await pinHash(u.id, pin) || u.pin_hash === await sha256(pin); }
 const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }, del(k) { try { localStorage.removeItem(k); } catch (e) { } } };
 
 /* ---------------- IndexedDB ---------------- */
@@ -130,6 +132,7 @@ async function sync() {
       }
       if (!batch.length) break;
       const res = await api('POST', { token: CFG.TOKEN, user: S.me ? S.me.nombre : '', pin: S.pin || '', ops: batch.map(b => ({ t: b.t, r: b.r })), photos });
+      if (res && res.error === 'pin') { S.syncing = false; S.loginMsg = 'Tu PIN cambió o no es válido. Vuelve a entrar; tus capturas siguen guardadas en el teléfono.'; logout(); return; }
       if (!res || !res.ok) throw new Error(res && res.error || 'Error del servidor');
       for (const [l, url] of Object.entries(res.photoMap || {})) await swapPhoto(l, url);
       for (const b of batch) {
@@ -190,26 +193,28 @@ function renderLogin() {
   $('#nav').innerHTML = '';
   $('#who').innerHTML = '';
   $('#main').innerHTML = `<section class="view login">
-    <h2>¿Quién realiza la inspección?</h2>
+    <h2>¿Quién realiza la inspección?</h2>${S.loginMsg ? `<p class="err">${esc(S.loginMsg)}</p>` : ''}
     ${users.length ? `<p class="mut">Elige tu nombre. Esta app funciona sin señal; tus registros se suben solos cuando haya internet.</p>
     <div class="ulist">${users.map(u => `<button class="ubtn" data-id="${esc(u.id)}"><b>${esc(u.nombre)}</b><span>${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}</span></button>`).join('')}</div>
-    <div id="pinBox" class="hide"><label class="f">PIN del coordinador<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><div class="row"><button class="btn pri" id="pinOk">Entrar</button><button class="btn" id="pinCancel">Cancelar</button></div><p id="pinErr" class="err"></p></div>`
+    <div id="pinBox" class="hide"><label class="f" id="pinLbl">PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><div class="row"><button class="btn pri" id="pinOk">Entrar</button><button class="btn" id="pinCancel">Cancelar</button></div><p id="pinErr" class="err"></p></div>`
       : `<p class="mut">Para el primer uso conéctate a internet: la app descargará la lista de supervisores.</p><button class="btn pri" id="retry">Reintentar</button>`}
   </section>`;
   let sel = null;
   $$('.ubtn').forEach(b => b.onclick = () => {
     sel = users.find(u => u.id === b.dataset.id);
-    if (sel.rol === 'coordinador') { $('#pinBox').classList.remove('hide'); $('#pin').focus(); }
-    else login(sel, null);
+    $$('.ubtn').forEach(x => x.classList.toggle('sel', x === b));
+    $('#pinErr').textContent = sel.pin_hash ? '' : 'Aún no tienes PIN. Pide al coordinador que te lo asigne en Usuarios.';
+    $('#pinLbl').firstChild.textContent = 'PIN de ' + sel.nombre;
+    $('#pinBox').classList.remove('hide'); $('#pin').value = ''; $('#pin').focus();
   });
   const ok = async () => {
-    const h = await sha256($('#pin').value.trim());
-    if (h === sel.pin_hash) login(sel, $('#pin').value.trim()); else $('#pinErr').textContent = 'PIN incorrecto';
+    const pin = $('#pin').value.trim();
+    if (await pinOk(sel, pin)) login(sel, pin); else $('#pinErr').textContent = sel.pin_hash ? 'PIN incorrecto' : 'Aún no tienes PIN. Pide al coordinador que te lo asigne en Usuarios.';
   };
   if ($('#pinOk')) { $('#pinOk').onclick = ok; $('#pin').onkeydown = e => { if (e.key === 'Enter') ok(); }; $('#pinCancel').onclick = () => $('#pinBox').classList.add('hide'); }
   if ($('#retry')) $('#retry').onclick = () => sync();
 }
-function login(u, pin) { S.me = u; S.pin = pin; ls.set('epp_me', { id: u.id, pin }); location.hash = '#nueva'; render(); queueSync(100); }
+function login(u, pin) { S.loginMsg = ''; S.me = u; S.pin = pin; ls.set('epp_me', { id: u.id, pin }); location.hash = '#nueva'; render(); queueSync(100); }
 function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
 
 /* ---------------- router / shell ---------------- */
@@ -238,7 +243,7 @@ window.addEventListener('offline', status);
 let F = null;
 function blankForm() {
   const d = new Date();
-  return { id: null, fecha: ymd(d), hora: hm(d), trabajador: '', empresa: '', puesto: '', planta: ls.get('epp_planta', 'Solem 1'), rate: {}, obs: {}, foto: {}, tiempo: '', observaciones: '', notificado: '' };
+  return { id: null, fecha: ymd(d), hora: hm(d), trabajador: '', empresa: '', puesto: '', planta: ls.get('epp_planta', 'Solem 1'), rate: {}, obs: {}, foto: {}, tiempo: '', observaciones: '', notificado: '', firma_t: '', firma_s: '', geo: null };
 }
 const formDirty = () => F && (Object.keys(F.rate).length || F.trabajador || F.empresa);
 function saveDraft() { if (F && !F.id) ls.set('epp_draft', F); }
@@ -264,7 +269,7 @@ function renderForm() {
     <datalist id="dlTrab">${suggestions('trabajador').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
     <datalist id="dlEmp">${suggestions('empresa').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
     <datalist id="dlPuesto">${suggestions('puesto').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
-    <p class="legend"><b>B</b> = Bueno · <b>R</b> = Regular · <b>M</b> = Malo · <b>N/A</b> = No aplica. Todo equipo en R o M requiere describir el daño en observaciones; cada equipo en <b>M</b> pide foto y genera un hallazgo con seguimiento.</p>
+    <p class="legend"><b>B</b> = Bueno · <b>R</b> = Regular · <b>M</b> = Malo · <b>N/A</b> = No aplica. Cada equipo en <b>M</b> requiere describir el daño, pide foto y genera un hallazgo con seguimiento.</p>
     ${SECS.map((s, si) => `<div class="sec">
       <div class="sechd"><h2>${s.t}</h2><div class="row"><button class="btn sm" data-all="${s.k}" data-r="B">Todo B</button><button class="btn sm" data-all="${s.k}" data-r="N/A">No aplica</button></div></div>
       ${s.items.map(([k, n]) => itemRow(k, n, ITEMS.findIndex(x => x[0] === k) + 1)).join('')}
@@ -278,6 +283,13 @@ function renderForm() {
       <label class="f">Observaciones generales<textarea id="fObsG" rows="2">${esc(F.observaciones)}</textarea></label>
       <div class="f" style="margin-top:12px">Trabajador notificado<div class="chips">${['Sí', 'No'].map(v => `<button class="chip ${F.notificado === v ? 'on' : ''}" data-n="${v}">${v}</button>`).join('')}</div></div>
     </div>
+    <div class="sec firmas">
+      <div class="sechd"><h2>Firmas</h2></div>
+      ${[['firma_t', 'Firma del trabajador', () => F.trabajador || 'Trabajador'], ['firma_s', 'Firma del supervisor que realiza la inspección', () => editing ? F.supervisor : S.me.nombre]].map(([k, t, who]) => `
+      <div class="sig" id="box_${k}"><div class="sighd"><b>${t}</b><button class="btn sm" data-clr="${k}">Borrar</button></div>
+        <div class="sigpad"><canvas id="cv_${k}"></canvas>${F[k] ? `<img src="${esc(F[k].startsWith('data:') ? F[k] : photoSrc(F[k]))}" alt="Firma guardada">` : '<span class="sighint">Firme aquí con el dedo</span>'}</div>
+        <div class="signame">${esc(who())}</div></div>`).join('')}
+    </div>
   </section>
   <div class="bar"><div class="wrap barin"><span id="summary"></span><div class="row"><button class="btn" id="btnClear">Limpiar</button><button class="btn pri" id="btnSave">Guardar inspección</button></div></div></div>`;
   bindForm();
@@ -286,12 +298,12 @@ function renderForm() {
 
 function itemRow(k, n, i) {
   const r = F.rate[k] || '';
-  const need = r === 'R' || r === 'M';
+  const need = r === 'M';
   const foto = F.foto[k];
   return `<div class="item" id="it_${k}">
     <div class="ihd"><span class="iname"><span class="num">${i}</span>${esc(n)}</span>
       <div class="rates">${RATES.map(x => `<button class="rt ${r === x ? 'on r' + x.replace('/', '') : ''}" data-k="${k}" data-v="${x}" aria-pressed="${r === x}">${x}</button>`).join('')}</div></div>
-    <input class="obs ${need && !(F.obs[k] || '').trim() ? 'req' : ''}" data-obs="${k}" value="${esc(F.obs[k] || '')}" placeholder="${need ? 'Describe el daño o deterioro (obligatorio)' : 'Observaciones'}">
+    <input class="obs ${need && !(F.obs[k] || '').trim() ? 'req' : ''}" data-obs="${k}" value="${esc(F.obs[k] || '')}" placeholder="${need ? 'Describe el daño o deterioro (obligatorio)' : r === 'R' ? 'Describe el desgaste (opcional)' : 'Observaciones'}">
     ${r === 'M' ? `<div class="fotorow">${foto ? `<img src="${esc(photoSrc(foto))}" alt="Foto de evidencia"><button class="btn sm" data-foto="${k}">Cambiar foto</button>` : `<button class="btn sm cam req" data-foto="${k}">📷 Tomar foto (obligatoria)</button>`}</div>` : ''}
   </div>`;
 }
@@ -307,11 +319,14 @@ function bindForm() {
     else if (b.dataset.all) { SECS.find(s => s.k === b.dataset.all).items.forEach(([k]) => { if (!F.rate[k] || b.dataset.r === 'N/A' || F.rate[k] === 'N/A') F.rate[k] = b.dataset.r; redrawItem(k); }); }
     else if (b.dataset.t) { F.tiempo = b.dataset.t; $$('[data-t]').forEach(x => x.classList.toggle('on', x === b)); }
     else if (b.dataset.n) { F.notificado = b.dataset.n; $$('[data-n]').forEach(x => x.classList.toggle('on', x === b)); }
+    else if (b.dataset.clr) { F[b.dataset.clr] = ''; const box = $('#box_' + b.dataset.clr); box.querySelector('img')?.remove(); const c = $('#cv_' + b.dataset.clr); c.getContext('2d').clearRect(0, 0, c.width, c.height); saveDraft(); return; }
     else if (b.dataset.foto) { const k = b.dataset.foto; const url = await pickPhoto(); if (url) { F.foto[k] = await savePhoto(url); redrawItem(k); } }
     else return;
     saveDraft(); summary();
   };
-  $('#main').oninput = e => { const k = e.target.dataset.obs; if (k) { F.obs[k] = e.target.value; e.target.classList.toggle('req', ['R', 'M'].includes(F.rate[k]) && !e.target.value.trim()); saveDraft(); } };
+  $('#main').oninput = e => { const k = e.target.dataset.obs; if (k) { F.obs[k] = e.target.value; e.target.classList.toggle('req', F.rate[k] === 'M' && !e.target.value.trim()); saveDraft(); } };
+  ['firma_t', 'firma_s'].forEach(k => sigPad(k));
+  if (!F.id && !F.geo) getGeo().then(g => { if (F && !F.id) F.geo = g; });
   $('#btnSave').onclick = saveInspection;
   $('#btnClear').onclick = () => confirmBox('¿Limpiar el formulario? Se perderá lo capturado.', 'Limpiar', () => { F = blankForm(); ls.del('epp_draft'); renderForm(); });
   if ($('#cancelEdit')) $('#cancelEdit').onclick = () => { F = ls.get('epp_draft', null) || blankForm(); if (F.id) F = blankForm(); renderForm(); };
@@ -327,6 +342,34 @@ function summary() {
   $('#summary').innerHTML = `${c.B} B · ${c.R} R · ${c.M} M · ${c['N/A']} N/A · ${sin} sin calificar → <b>${c.M} hallazgo(s)</b>`;
 }
 
+function sigPad(k) {
+  const c = $('#cv_' + k); if (!c) return;
+  const pad = c.parentElement, dpr = window.devicePixelRatio || 1;
+  const fit = () => { const r = pad.getBoundingClientRect(); c.width = r.width * dpr; c.height = r.height * dpr; const g = c.getContext('2d'); g.scale(dpr, dpr); g.lineWidth = 2.2; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#1d1f22'; };
+  fit();
+  let drawing = false, last = null, inked = false;
+  const pos = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  c.onpointerdown = e => {
+    e.preventDefault(); c.setPointerCapture(e.pointerId); drawing = true; last = pos(e);
+    const img = pad.querySelector('img'); if (img) { img.remove(); } pad.querySelector('.sighint')?.remove();
+  };
+  c.onpointermove = e => { if (!drawing) return; const p = pos(e), g = c.getContext('2d'); g.beginPath(); g.moveTo(...last); g.lineTo(...p); g.stroke(); last = p; inked = true; };
+  c.onpointerup = c.onpointercancel = () => {
+    if (!drawing) return; drawing = false; if (!inked) return;
+    const out = document.createElement('canvas'); out.width = c.width; out.height = c.height;
+    const g = out.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, out.width, out.height); g.drawImage(c, 0, 0);
+    F[k] = out.toDataURL('image/jpeg', 0.8); $('#box_' + k).classList.remove('bad'); saveDraft();
+  };
+}
+function getGeo(timeout = 15000) {
+  return new Promise(res => {
+    if (!navigator.geolocation) return res({ estado: 'No disponible' });
+    navigator.geolocation.getCurrentPosition(
+      p => res({ lat: p.coords.latitude.toFixed(6), lng: p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy), ts: new Date(p.timestamp).toISOString(), estado: 'OK' }),
+      e => res({ estado: e.code === 1 ? 'Sin permiso' : 'No disponible' }),
+      { enableHighAccuracy: true, timeout, maximumAge: 120000 });
+  });
+}
 function pickPhoto() {
   return new Promise(res => {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
@@ -357,22 +400,30 @@ async function saveInspection() {
   for (const [k, n] of ITEMS) {
     const r = F.rate[k];
     if (!r) { errs.push(['#it_' + k, 'Califica: ' + n]); continue; }
-    if ((r === 'R' || r === 'M') && !(F.obs[k] || '').trim()) errs.push(['#it_' + k, 'Describe el daño de: ' + n]);
+    if (r === 'M' && !(F.obs[k] || '').trim()) errs.push(['#it_' + k, 'Describe el daño de: ' + n]);
     if (r === 'M' && !F.foto[k]) errs.push(['#it_' + k, 'Toma la foto de: ' + n]);
   }
   if (anyM() && !F.tiempo) errs.push(['#tiempoBox', 'Elige el tiempo estimado de cierre']);
   if (!F.notificado) errs.push(['[data-n]', 'Indica si el trabajador fue notificado']);
+  if (!F.firma_t) errs.push(['#box_firma_t', 'Falta la firma del trabajador']);
+  if (!F.firma_s) errs.push(['#box_firma_s', 'Falta la firma del supervisor']);
   $$('.bad').forEach(x => x.classList.remove('bad'));
   if (errs.length) {
-    errs.forEach(([s]) => { const el = $(s); if (el) (el.closest('.item,.sec,label') || el).classList.add('bad'); });
+    errs.forEach(([s]) => { const el = $(s); if (el) (el.closest('.item,.sig,.sec,label') || el).classList.add('bad'); });
     const first = $(errs[0][0]); if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
     toast(errs[0][1] + (errs.length > 1 ? ` (y ${errs.length - 1} más)` : ''), true);
     return;
   }
   const editing = !!F.id;
+  $('#btnSave').disabled = true;
+  if (!editing && (!F.geo || F.geo.estado !== 'OK')) F.geo = await getGeo(8000);
+  $('#btnSave').disabled = false;
+  const sigRef = async v => v && v.startsWith('data:') ? savePhoto(v) : v;
+  const firmaT = await sigRef(F.firma_t), firmaS = await sigRef(F.firma_s);
   const prev = editing ? S.Inspecciones.find(r => r.id === F.id) : null;
   const rec = prev ? { ...prev } : { id: uid('I'), folio: folio('INS'), supervisor: S.me.nombre, creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
-  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: F.trabajador.trim(), empresa: F.empresa.trim(), puesto: F.puesto.trim(), tiempo_cierre: anyM() ? String(F.tiempo) : '', observaciones: F.observaciones.trim(), notificado: F.notificado });
+  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: F.trabajador.trim(), empresa: F.empresa.trim(), puesto: F.puesto.trim(), tiempo_cierre: anyM() ? String(F.tiempo) : '', observaciones: F.observaciones.trim(), notificado: F.notificado, firma_trabajador: firmaT, firma_supervisor: firmaS });
+  if (!editing) { const g = F.geo || {}; Object.assign(rec, { lat: g.lat || '', lng: g.lng || '', precision_m: g.acc != null ? String(g.acc) : '', ubicacion_ts: g.ts || '', ubicacion_estado: g.estado || 'No disponible' }); }
   ITEMS.forEach(([k]) => { rec[k] = F.rate[k]; rec[k + '_obs'] = (F.obs[k] || '').trim(); rec[k + '_foto'] = F.rate[k] === 'M' ? (F.foto[k] || '') : ''; });
   await save('Inspecciones', rec, { silent: true });
   let nh = 0;
@@ -540,12 +591,13 @@ function renderHistorial() {
     .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
   $('#main').innerHTML = `<section class="view wide">
     <input class="search" id="iq" placeholder="Buscar por trabajador, empresa, supervisor, folio, fecha…" value="${esc(S.iQuery || '')}">
-    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th></tr></thead><tbody>
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${isCoord() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
       ${list.map(r => { const c = counts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-i="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.trabajador)}</td><td>${esc(r.empresa)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
-        <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td></tr>`; }).join('')}
+        <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td>${isCoord() ? `<td><button class="btn sm pri" data-pdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
     </tbody></table></div>` : `<p class="empty">Aún no hay inspecciones registradas.</p>`}
   </section>`;
   $('#iq').oninput = e => { S.iQuery = e.target.value; const p = e.target.selectionStart; renderHistorial(); const n = $('#iq'); n.focus(); n.setSelectionRange(p, p); };
+  $$('[data-pdf]').forEach(b => b.onclick = e => { e.stopPropagation(); informe(S.Inspecciones.find(x => x.id === b.dataset.pdf)); });
   $$('[data-i]').forEach(tr => { tr.onclick = () => openInspeccion(tr.dataset.i); tr.onkeydown = e => { if (e.key === 'Enter') openInspeccion(tr.dataset.i); }; });
 }
 function openInspeccion(id) {
@@ -553,15 +605,17 @@ function openInspeccion(id) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Inspección ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
     <dl class="kv"><dt>Trabajador</dt><dd>${esc(r.trabajador)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Puesto</dt><dd>${esc(r.puesto)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
-    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(r.tiempo_cierre)} día(s)</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(r.tiempo_cierre)} día(s)</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${isCoord() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
     ${SECS.map(s => `<h3>${s.t}</h3><ul class="ilist">${s.items.map(([k, n]) => `<li><span class="mini r${String(r[k]).replace('/', '')}">${esc(r[k] || '—')}</span><span>${esc(n)}${r[k + '_obs'] ? `<br><i class="mut">${esc(r[k + '_obs'])}</i>` : ''}${r[k + '_foto'] ? `<br><img src="${esc(photoSrc(r[k + '_foto']))}" alt="">` : ''}</span></li>`).join('')}</ul>`).join('')}
     ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
-    <div class="acts">${isCoord() ? `<button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>` : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
+    ${(r.firma_trabajador || r.firma_supervisor) ? `<h3>Firmas</h3><div class="pics">${r.firma_trabajador ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_trabajador))}" alt=""><figcaption>Trabajador</figcaption></figure>` : ''}${r.firma_supervisor ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_supervisor))}" alt=""><figcaption>Supervisor</figcaption></figure>` : ''}</div>` : ''}
+    <div class="acts">${isCoord() ? `<button class="btn pri" data-a="pdf">Informe PDF</button><button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>` : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
   $('#modal').onclick = e => {
     const oh = e.target.closest('[data-oh]'); if (oh) return openHallazgo(oh.dataset.oh);
     const a = e.target.closest('[data-a]'); if (!a) return;
     if (a.dataset.a === 'x') closeModal();
-    if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, tiempo: r.tiempo_cierre, observaciones: r.observaciones, notificado: r.notificado }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#nueva'; render(); }
+    if (a.dataset.a === 'pdf') informe(r);
+    if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, tiempo: r.tiempo_cierre, observaciones: r.observaciones, notificado: r.notificado, firma_t: r.firma_trabajador || '', firma_s: r.firma_supervisor || '' }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#nueva'; render(); }
     if (a.dataset.a === 'del') confirmBox(`¿Eliminar la inspección ${r.folio}${hs.length ? ' y sus ' + hs.length + ' hallazgo(s)' : ''}?`, 'Eliminar', async () => {
       await save('Inspecciones', { ...r, eliminado: 'TRUE' }, { silent: true });
       for (const h of hs) await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true });
@@ -634,26 +688,118 @@ function exportCSV(kind) {
   a.download = `EPP_${kind}_${S.rep.desde}_a_${S.rep.hasta}.csv`; document.body.appendChild(a); a.click(); a.remove();
 }
 
+
+/* ---------------- ubicación e informe PDF (coordinador) ---------------- */
+function geoTxt(r) {
+  if (r.lat && r.lng) return `<a href="https://www.google.com/maps?q=${esc(r.lat)},${esc(r.lng)}" target="_blank" rel="noopener">${esc(r.lat)}, ${esc(r.lng)}</a>${r.precision_m ? ` <span class="mut sm">(±${esc(r.precision_m)} m)</span>` : ''}`;
+  return `<span class="mut">${esc(r.ubicacion_estado || 'No registrada')}</span>`;
+}
+const FMT_NAMES = { casco: 'Casco de Seguridad', lentes: 'Lentes de seguridad', chaleco: 'Chaleco con reflejantes', playera: 'Playera manga larga', guantes_mec: 'Guantes Prot Mecánica', pantalon: 'Pantalón Buen estado', polainas: 'Polainas Viboreras', botas_seg: 'Botas de seguridad', guantes_c0: 'Guantes Clase 0 (3 capas)', loto: 'Candados LOTO (2) y tarjetas.', tapete: 'Tapete / Banqueta', careta: 'Casco con careta anti arco eléctrico', impermeable: 'Impermeable', botas_hule: 'Botas de Hule', caja: 'Caja de herramientas ordenada y limpia', completas: 'Herramientas completas', mecanica: 'Estado de herramienta mecánica', electrica: 'Estado de herramienta eléctrica con aislamiento', multimetro: 'Multímetro' };
+function informe(r) {
+  if (!r) return;
+  const abs = u => new URL(u, location.href).href;
+  const img = v => { const s = photoSrc(v); return s ? (s.startsWith('data:') ? s : abs(s)) : ''; };
+  const hs = live('Hallazgos').filter(h => h.inspeccion_id === r.id);
+  const table = (title, sec) => `${title ? `<div class="stitle">${title}</div>` : ''}<table class="t"><thead><tr><th class="no" rowspan="2">No</th><th class="eq" rowspan="2">Equipo</th><th colspan="3">Estado en que<br>se encuentra</th><th class="ob" rowspan="2">Observaciones</th></tr><tr class="sub"><th></th><th></th><th></th></tr></thead><tbody>
+    ${sec.items.map(([k], i) => { const v = r[k]; const cell = x => `<td class="rt ${v === x ? 'on r' + x : ''}">${v === x ? `<span>${x}</span>` : x}</td>`; const ob = [v === 'N/A' ? 'No aplica' : '', r[k + '_obs']].filter(Boolean).join(' · '); return `<tr><td class="no">${i + 1}</td><td class="eq">${esc(FMT_NAMES[k] || ITEM_NAME[k])}</td>${cell('B')}${cell('R')}${cell('M')}<td class="ob">${esc(ob)}</td></tr>`; }).join('')}</tbody></table>`;
+  const fotos = ITEMS.filter(([k]) => r[k + '_foto']).map(([k, n]) => `<figure><img src="${esc(img(r[k + '_foto']))}" alt=""><figcaption><b>${esc(n)}</b> (M): ${esc(r[k + '_obs'])}</figcaption></figure>`).join('');
+  const c = counts(r);
+  const obsTxt = [r.observaciones, r.tiempo_cierre ? `Tiempo estimado de cierre de hallazgos: ${r.tiempo_cierre} día(s).` : '', `Trabajador notificado: ${r.notificado || '—'}.`, `Resultado: ${c.B} B · ${c.R} R · ${c.M} M · ${c['N/A']} N/A.`].filter(Boolean).map(esc).join('<br>');
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Inspección EPP ${esc(r.folio)} - ${esc(r.trabajador)}</title>
+<style>
+@page{size:letter;margin:14mm 16mm}
+*{box-sizing:border-box}body{font:12px/1.35 Calibri,Carlito,"Segoe UI",Arial,sans-serif;color:#111;margin:0;background:#e9e9e9}
+.page{background:#fff;width:216mm;min-height:279mm;margin:10px auto;padding:14mm 16mm;box-shadow:0 1px 6px rgba(0,0,0,.15)}
+.bar{position:sticky;top:0;background:#3a3a3a;color:#fff;padding:10px;text-align:center;z-index:2}
+.bar button{font:600 15px sans-serif;background:#be1e37;color:#fff;border:0;border-radius:6px;padding:10px 18px;cursor:pointer;margin:0 4px}
+.bar button.g{background:#fff;color:#3a3a3a}
+.hd{display:grid;grid-template-columns:120px 1fr 120px;align-items:center}
+.hd img{width:110px}
+.hd h1{font-size:15px;text-align:center;margin:0;line-height:1.3}
+.folio{text-align:right;font-size:10px;color:#555}
+.tt{text-align:center;font-size:14px;margin:14px 0 10px;text-decoration:underline}
+.row{display:flex;gap:8px;margin:6px 0;font-size:12.5px}.row .l{white-space:nowrap}.row .v{flex:1;border-bottom:1px solid #222;padding:0 4px;min-height:17px}
+.right{justify-content:flex-end}.right .v{flex:0 0 120px}
+.stitle{text-align:center;font-weight:700;margin:12px 0 3px;font-size:12.5px}
+.stitle.u{text-decoration:underline}
+table.t{width:100%;border-collapse:collapse;font-size:12px}
+.t th,.t td{border:1px solid #333;padding:4px 5px}
+.t thead th{background:#d9d9d9;font-weight:700;text-align:center}
+.t tr.sub th{padding:0;height:0;border-top:0}
+.t td.no{width:28px;text-align:center;font-weight:700}.t td.eq{width:34%}
+.t td.rt{width:32px;text-align:center}
+.t td.rt span{display:inline-block;width:22px;height:22px;line-height:20px;border:2px solid #111;border-radius:50%;font-weight:700}
+.t td.rB{background:#d7efdf}.t td.rR{background:#fde9c4}.t td.rM{background:#f6d0d2}
+.t td.ob{font-size:11px}
+.obs{border:1px solid #333;min-height:90px;padding:6px 8px;margin-top:14px}
+.sigs{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:26px;text-align:center}
+.sigs img{height:70px;max-width:100%;object-fit:contain;display:block;margin:0 auto}
+.sigs .ln{border-top:1px solid #222;padding-top:4px}
+.sigs .nm{font-size:11px;color:#444}
+.meta{margin-top:18px;font-size:10px;color:#555;border-top:2px solid #be1e37;padding-top:6px;display:flex;justify-content:space-between;gap:10px}
+.ann h2{font-size:14px;margin:6px 0 10px;color:#be1e37}
+.ann figure{display:inline-block;width:48%;margin:0 1% 12px;vertical-align:top}
+.ann img{width:100%;border:1px solid #aaa}
+.ann figcaption{font-size:11px}
+.ann table{width:100%;border-collapse:collapse;font-size:11px}.ann th,.ann td{border:1px solid #333;padding:3px 5px}.ann th{background:#d9d9d9}
+.pb{break-before:page}
+@media print{body{background:#fff}.bar{display:none}.page{box-shadow:none;margin:0;padding:0;width:auto;min-height:0}}
+</style></head><body>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="page">
+ <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz Construcciones y Proyectos"><h1>PLANTA SOLAR FOTOVOLTAICA<br>SOLEM 1 Y SOLEM 2</h1><div class="folio">Folio ${esc(r.folio)}<br>${esc(r.planta)}</div></div>
+ <div class="tt">INSPECCION DE <b>EPP AL PERSONAL</b></div>
+ <div class="row right"><b class="l">FECHA:</b><span class="v">${fmtD(r.fecha)}</span><b class="l">Hora:</b><span class="v">${esc(r.hora)}</span></div>
+ <div class="row"><span class="l">Nombre del Trabajador:</span><span class="v">${esc(r.trabajador)}</span></div>
+ <div class="row"><span class="l">Empresa:</span><span class="v">${esc(r.empresa)}</span></div>
+ <div class="row"><span class="l">Puesto de trabajo:</span><span class="v">${esc(r.puesto)}</span></div>
+ <div class="stitle u">ESTADO DEL EQUIPO E PROTECCION PERSONAL</div>
+ ${table('', SECS[0])}
+ ${table('Especifico', SECS[1])}
+ ${table('Herramientas de trabajo', SECS[2])}
+ <div class="obs"><b>Observaciones:</b><br>${obsTxt}</div>
+ <div class="sigs">
+  <div>${r.firma_trabajador ? `<img src="${esc(img(r.firma_trabajador))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Firma del trabajador</div><div class="nm">${esc(r.trabajador)}</div></div>
+  <div>${r.firma_supervisor ? `<img src="${esc(img(r.firma_supervisor))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Firma del supervisor que realiza la inspección</div><div class="nm">${esc(r.supervisor)}</div></div>
+ </div>
+ <div class="meta"><span>Ubicación del equipo: ${r.lat && r.lng ? `${esc(r.lat)}, ${esc(r.lng)}${r.precision_m ? ' (±' + esc(r.precision_m) + ' m)' : ''}` : esc(r.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
+ ${(fotos || hs.length) ? `<div class="ann pb"><h2>Anexo · Evidencia y hallazgos de la inspección ${esc(r.folio)}</h2>${fotos}
+  ${hs.length ? `<table><thead><tr><th>Folio</th><th>Equipo</th><th>Compromiso</th><th>Estatus</th><th>Cierre</th></tr></thead><tbody>${hs.map(h => `<tr><td>${esc(h.folio)}</td><td>${esc(h.equipo)}</td><td>${fmtD(h.fecha_compromiso)}</td><td>${esc(h.estatus)}${isVencido(h) ? ' (vencido)' : ''}</td><td>${h.fecha_cierre ? fmtD(h.fecha_cierre) + ' — ' + esc(h.nota_cierre) : ''}</td></tr>`).join('')}</tbody></table>` : ''}</div>` : ''}
+</div></body></html>`;
+  const w = window.open('', '_blank');
+  if (!w) { toast('Permite las ventanas emergentes para generar el informe', true); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+}
+
 /* ---------------- usuarios (coordinador) ---------------- */
 function renderUsuarios() {
   const us = live('Usuarios').sort((a, b) => a.rol === b.rol ? a.nombre.localeCompare(b.nombre) : a.rol === 'coordinador' ? -1 : 1);
   $('#main').innerHTML = `<section class="view">
     <h2>Usuarios de la app</h2>
-    <p class="mut">Los supervisores entran eligiendo su nombre. El coordinador entra con PIN y es el único que puede cerrar hallazgos, editar o eliminar registros y ver reportes.</p>
-    <div class="adduser"><input id="uNew" placeholder="Nombre del nuevo supervisor"><button class="btn pri" id="uAdd">Agregar supervisor</button></div>
+    <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador entra con PIN y es el único que puede cerrar hallazgos, editar o eliminar registros y ver reportes.</p>
+    <div class="adduser"><input id="uNew" placeholder="Nombre del nuevo supervisor"><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar supervisor</button></div>
     <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
-      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button>`}</div></li>`).join('')}</ul>
+      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button>`}</div></li>`).join('')}</ul>
   </section>`;
   $('#uAdd').onclick = async () => {
-    const n = $('#uNew').value.trim(); if (!n) return;
+    const n = $('#uNew').value.trim(), pin = $('#uPin').value.trim(); if (!n) return toast('Escribe el nombre', true);
+    if (!/^\d{4,8}$/.test(pin)) return toast('El PIN debe tener de 4 a 8 dígitos', true);
     if (us.some(u => u.nombre.toLowerCase() === n.toLowerCase())) return toast('Ese nombre ya existe', true);
-    await save('Usuarios', { id: uid('U'), nombre: n, rol: 'supervisor', activo: 'Sí', pin_hash: '', eliminado: '' }); toast('Supervisor agregado');
+    const id = uid('U');
+    await save('Usuarios', { id, nombre: n, rol: 'supervisor', activo: 'Sí', pin_hash: await pinHash(id, pin), eliminado: '' }); toast(`Supervisor agregado. Su PIN es ${pin}: compártelo solo con él.`);
   };
+  $$('[data-setpin]').forEach(b => b.onclick = () => {
+    const u = S.Usuarios.find(x => x.id === b.dataset.setpin);
+    formModal('PIN de ' + esc(u.nombre), [{ k: 'p1', label: 'Nuevo PIN (4 a 8 dígitos)', type: 'tel', req: true }], async v => {
+      if (!/^\d{4,8}$/.test(v.p1)) { toast('El PIN debe tener de 4 a 8 dígitos', true); throw new Error('pin'); }
+      await save('Usuarios', { ...u, pin_hash: await pinHash(u.id, v.p1) }, { silent: true }); toast(`PIN de ${u.nombre} actualizado: ${v.p1}`);
+    });
+  });
   $$('[data-tog]').forEach(b => b.onclick = async () => { const u = S.Usuarios.find(x => x.id === b.dataset.tog); await save('Usuarios', { ...u, activo: u.activo === 'No' ? 'Sí' : 'No' }); });
   if ($('[data-pin]')) $('[data-pin]').onclick = () => formModal('Cambiar mi PIN', [{ k: 'p1', label: 'Nuevo PIN (4 a 8 dígitos)', type: 'password', req: true }, { k: 'p2', label: 'Repite el PIN', type: 'password', req: true }], async v => {
     if (v.p1 !== v.p2 || !/^\d{4,8}$/.test(v.p1)) { toast('El PIN no coincide o no tiene 4 a 8 dígitos', true); throw new Error('pin'); }
     // se envía con el PIN anterior (S.pin) para que el servidor autorice; luego se actualiza la sesión
-    await save('Usuarios', { ...S.me, pin_hash: await sha256(v.p1) }, { silent: true });
+    await save('Usuarios', { ...S.me, pin_hash: await pinHash(S.me.id, v.p1) }, { silent: true });
     await sync(); S.pin = v.p1; ls.set('epp_me', { id: S.me.id, pin: v.p1 }); toast('PIN actualizado');
   });
 }
