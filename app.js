@@ -751,8 +751,35 @@ function informe(r) {
   const dias = parseDias(r);
   const table = (title, sec) => `${title ? `<div class="stitle">${title}</div>` : ''}<table class="t"><thead><tr><th class="no" rowspan="2">No</th><th class="eq" rowspan="2">Equipo</th><th colspan="3">Estado en que<br>se encuentra</th><th class="ob" rowspan="2">Observaciones</th></tr><tr class="sub"><th></th><th></th><th></th></tr></thead><tbody>
     ${sec.items.map(([k], i) => { const v = r[k]; const cell = x => `<td class="rt ${v === x ? 'on r' + x : ''}">${v === x ? `<span>${x}</span>` : x}</td>`; const ob = [v === 'N/A' ? 'No aplica' : '', r[k + '_obs'], v === 'M' && dias[k] ? `Cierre estimado: ${dias[k]} días` : ''].filter(Boolean).join(' · '); return `<tr><td class="no">${i + 1}</td><td class="eq">${esc(FMT_NAMES[k] || ITEM_NAME[k])}</td>${cell('B')}${cell('R')}${cell('M')}<td class="ob">${esc(ob)}</td></tr>`; }).join('')}</tbody></table>`;
-  const fotos = ITEMS.filter(([k]) => r[k + '_foto']).map(([k, n]) => `<figure><img src="${esc(img(r[k + '_foto']))}" alt=""><figcaption><b>${esc(n)}</b> (M): ${esc(r[k + '_obs'])}</figcaption></figure>`).join('');
   const c = counts(r);
+  // Historia completa de cada hallazgo: detección → avances → atención → verificación/cierre
+  const hFoto = (v, cap) => v ? `<figure><img src="${esc(img(v))}" alt=""><figcaption>${cap}</figcaption></figure>` : '';
+  const conHallazgo = new Set(hs.map(h => h.equipo));
+  const fotosSueltas = ITEMS.filter(([k, n]) => r[k + '_foto'] && !conHallazgo.has(n)).map(([k, n]) => hFoto(r[k + '_foto'], `<b>${esc(n)}</b> (M): ${esc(r[k + '_obs'])}`)).join('');
+  const hBlock = h => {
+    const seg = live('Seguimiento').filter(x => x.hallazgo_id === h.id).sort((a, b) => String(a.creado_en).localeCompare(b.creado_en));
+    const venc = isVencido(h);
+    const fin = h.estatus === 'Cerrado' ? h.fecha_verificacion : h.estatus === 'Por verificar' ? h.fecha_cierre : '';
+    const dias = fin ? daysBetween(h.fecha_deteccion, fin) : daysBetween(h.fecha_deteccion, today());
+    const aTiempo = h.fecha_cierre ? (h.fecha_cierre <= h.fecha_compromiso ? 'Sí, atendido a tiempo' : `No, atendido ${daysBetween(h.fecha_compromiso, h.fecha_cierre)} día(s) después del compromiso`) : venc ? `No, vencido hace ${daysBetween(h.fecha_compromiso, today())} día(s)` : 'En plazo';
+    const stCls = h.estatus === 'Cerrado' ? 'sC' : h.estatus === 'Por verificar' ? 'sV' : venc ? 'sX' : 'sA';
+    return `<div class="hb">
+      <div class="hbh"><b>${esc(h.folio)} · ${esc(h.equipo)}</b><span class="st ${stCls}">${venc ? 'VENCIDO · ' : ''}${esc(h.estatus).toUpperCase()}</span></div>
+      <table class="kv"><tbody>
+        <tr><th>Detectado</th><td>${fmtD(h.fecha_deteccion)} por ${esc(h.supervisor)}</td><th>Fecha compromiso</th><td>${fmtD(h.fecha_compromiso)}</td></tr>
+        <tr><th>Descripción del daño</th><td colspan="3">${esc(h.descripcion)}</td></tr>
+        <tr><th>Acción</th><td>${esc(h.accion)}</td><th>Responsable</th><td>${esc(h.responsable)}</td></tr>
+        <tr><th>Atención</th><td colspan="3">${h.fecha_cierre ? `${fmtD(h.fecha_cierre)} — ${esc(h.nota_cierre)}` : 'Pendiente'}</td></tr>
+        <tr><th>Verificación / cierre</th><td colspan="3">${h.verifico ? `Cerrado por ${esc(h.verifico)} el ${fmtD(h.fecha_verificacion)}${h.comentario_verificacion ? ' — ' + esc(h.comentario_verificacion) : ''}` : h.comentario_verificacion ? `Regresado: ${esc(h.comentario_verificacion)}` : 'Pendiente'}</td></tr>
+        <tr><th>Días transcurridos</th><td>${dias} día(s)${fin ? '' : ' (abierto)'}</td><th>¿Cumplió el plazo?</th><td>${aTiempo}</td></tr>
+      </tbody></table>
+      ${seg.length ? `<div class="segt">Seguimiento</div><table class="sg"><thead><tr><th>Fecha</th><th>Registró</th><th>Avance / acción</th><th>Estatus</th></tr></thead><tbody>${seg.map(x => `<tr><td>${fmtD(x.fecha)}</td><td>${esc(x.registro)}</td><td>${esc(x.avance)}</td><td>${esc(x.estatus)}</td></tr>`).join('')}</tbody></table>` : ''}
+      <div class="ph">${hFoto(h.foto, '<b>Antes</b> · evidencia del daño')}${hFoto(h.foto_cierre, '<b>Después</b> · evidencia de cierre')}${seg.filter(x => x.foto && x.foto !== h.foto_cierre).map(x => hFoto(x.foto, `Avance ${fmtD(x.fecha)}`)).join('')}</div>
+    </div>`;
+  };
+  const resumenH = hs.length ? `<table class="sg"><thead><tr><th>Hallazgo</th><th>Equipo</th><th>Compromiso</th><th>Atendido</th><th>Cerrado</th><th>Estatus</th></tr></thead><tbody>${hs.map(h => `<tr><td>${esc(h.folio)}</td><td>${esc(h.equipo)}</td><td>${fmtD(h.fecha_compromiso)}</td><td>${h.fecha_cierre ? fmtD(h.fecha_cierre) : '—'}</td><td>${h.fecha_verificacion && h.estatus === 'Cerrado' ? fmtD(h.fecha_verificacion) : '—'}</td><td>${esc(h.estatus)}${isVencido(h) ? ' (vencido)' : ''}</td></tr>`).join('')}</tbody></table>` : '';
+  const annex = (hs.length || fotosSueltas) ? `<div class="ann pb"><h2>Anexo · Seguimiento y cierre de hallazgos de la inspección ${esc(r.folio)}</h2>
+    ${resumenH}${hs.map(hBlock).join('')}${fotosSueltas ? `<div class="ph">${fotosSueltas}</div>` : ''}</div>` : '';
   const obsTxt = [r.observaciones, `Trabajador notificado: ${r.notificado || '—'}.`, `Resultado: ${c.B} B · ${c.R} R · ${c.M} M · ${c['N/A']} N/A.`].filter(Boolean).map(esc).join('<br>');
   const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Inspección EPP ${esc(r.folio)} - ${esc(r.trabajador)}</title>
 <style>
@@ -787,10 +814,17 @@ table.t{width:100%;border-collapse:collapse;font-size:12px}
 .sigs .nm{font-size:11px;color:#444}
 .meta{margin-top:18px;font-size:10px;color:#555;border-top:2px solid #be1e37;padding-top:6px;display:flex;justify-content:space-between;gap:10px}
 .ann h2{font-size:14px;margin:6px 0 10px;color:#be1e37}
-.ann figure{display:inline-block;width:48%;margin:0 1% 12px;vertical-align:top}
+.ann figure{display:inline-block;width:48%;margin:0 1% 8px;vertical-align:top}
 .ann img{width:100%;border:1px solid #aaa}
 .ann figcaption{font-size:11px}
-.ann table{width:100%;border-collapse:collapse;font-size:11px}.ann th,.ann td{border:1px solid #333;padding:3px 5px}.ann th{background:#d9d9d9}
+.ann table{width:100%;border-collapse:collapse;font-size:11px;margin-bottom:6px}.ann th,.ann td{border:1px solid #333;padding:3px 5px;text-align:left;vertical-align:top}.ann thead th,.ann .kv th{background:#d9d9d9}
+.ann .kv th{width:18%;font-weight:700}
+.hb{border:1px solid #333;border-left:5px solid #be1e37;margin:14px 0;padding:8px 10px;break-inside:avoid}
+.hbh{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;font-size:13px}
+.st{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap}
+.sC{background:#d7efdf;color:#145c34}.sV{background:#dde8f6;color:#1d4e86}.sX{background:#be1e37;color:#fff}.sA{background:#fde9c4;color:#7a4a00}
+.segt{font-weight:700;margin:6px 0 3px;font-size:11.5px}
+.ph{margin-top:6px}.ph figure{width:31%}
 .pb{break-before:page}
 @media print{body{background:#fff}.bar{display:none}.page{box-shadow:none;margin:0;padding:0;width:auto;min-height:0}}
 </style></head><body>
@@ -812,8 +846,7 @@ table.t{width:100%;border-collapse:collapse;font-size:12px}
   <div>${r.firma_supervisor ? `<img src="${esc(img(r.firma_supervisor))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Firma del supervisor que realiza la inspección</div><div class="nm">${esc(r.supervisor)}</div></div>
  </div>
  <div class="meta"><span>Ubicación del equipo: ${r.lat && r.lng ? `${esc(r.lat)}, ${esc(r.lng)}${r.precision_m ? ' (±' + esc(r.precision_m) + ' m)' : ''}` : esc(r.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
- ${(fotos || hs.length) ? `<div class="ann pb"><h2>Anexo · Evidencia y hallazgos de la inspección ${esc(r.folio)}</h2>${fotos}
-  ${hs.length ? `<table><thead><tr><th>Folio</th><th>Equipo</th><th>Compromiso</th><th>Estatus</th><th>Cierre</th></tr></thead><tbody>${hs.map(h => `<tr><td>${esc(h.folio)}</td><td>${esc(h.equipo)}</td><td>${fmtD(h.fecha_compromiso)}</td><td>${esc(h.estatus)}${isVencido(h) ? ' (vencido)' : ''}</td><td>${h.fecha_cierre ? fmtD(h.fecha_cierre) + ' — ' + esc(h.nota_cierre) : ''}</td></tr>`).join('')}</tbody></table>` : ''}</div>` : ''}
+ ${annex}
 </div></body></html>`;
   const w = window.open('', '_blank');
   if (!w) { toast('Permite las ventanas emergentes para generar el informe', true); return; }
