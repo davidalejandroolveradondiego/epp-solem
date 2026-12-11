@@ -197,8 +197,8 @@ img.broken{background:var(--card);color:transparent;min-height:60px;min-width:60
 .dias.need span{color:var(--m)}
 .chip.sm{min-height:36px;padding:0 12px;font-size:14px}
 /* cámara */
-.cam{position:fixed;inset:0;background:#000;z-index:50;display:flex;flex-direction:column}
-.cam video,.cam canvas{flex:1;width:100%;min-height:0;object-fit:contain;background:#000}
+.camview{position:fixed;inset:0;background:#000;z-index:50;display:flex;flex-direction:column}
+.camview video,.camview canvas{flex:1;width:100%;min-height:0;object-fit:contain;background:#000}
 .camb{display:flex;justify-content:center;align-items:center;gap:14px;padding:14px 12px calc(14px + env(safe-area-inset-bottom));background:#111}
 .shot{width:72px;height:72px;border-radius:50%;border:5px solid #fff;background:var(--ortiz)}
 .fotorow img{width:120px;height:auto;object-fit:contain}

@@ -1,6 +1,7 @@
-// Service worker: la app abre sin señal; las fotos ya vistas quedan guardadas.
-const VERSION = 'epp-solem-v3';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg'];
+// Service worker: la app abre sin señal; las fotos ya vistas quedan guardadas; envía pendientes al recuperar internet.
+importScripts('config.js', 'sync-core.js');
+const VERSION = 'epp-solem-v4';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg', 'sync-core.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -29,3 +30,14 @@ self.addEventListener('fetch', e => {
       .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
   }
 });
+
+// Al recuperar internet (aunque la app esté cerrada), el navegador despierta este evento y se envían los pendientes.
+self.addEventListener('sync', e => {
+  if (e.tag !== 'epp-push') return;
+  e.waitUntil(EPPSync.push().then(async r => {
+    const cs = await self.clients.matchAll({ includeUncontrolled: true });
+    cs.forEach(c => c.postMessage('epp-pushed'));
+    if (await EPPSync.pending()) throw new Error('pendientes'); // pide reintento
+  }));
+});
+self.addEventListener('message', e => { if (e.data === 'epp-sync-now') EPPSync.push().catch(() => { }); });

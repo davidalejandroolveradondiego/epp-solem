@@ -1,6 +1,6 @@
 /* Inspección diaria de EPP · Solem 1 y Solem 2 — app offline con sincronización a Google Sheets */
 'use strict';
-const CFG = window.EPP_CONFIG || {};
+const CFG = self.EPP_CONFIG || window.EPP_CONFIG || {};
 const SECS = [
   { k: 'gen', t: 'Equipo de protección personal', items: [['casco', 'Casco de seguridad'], ['lentes', 'Lentes de seguridad'], ['chaleco', 'Chaleco con reflejantes'], ['playera', 'Playera manga larga'], ['guantes_mec', 'Guantes protección mecánica'], ['pantalon', 'Pantalón en buen estado'], ['polainas', 'Polainas viboreras'], ['botas_seg', 'Botas de seguridad']] },
   { k: 'esp', t: 'EPP específico', items: [['guantes_c0', 'Guantes Clase 0 (3 capas)'], ['loto', 'Candados LOTO (2) y tarjetas'], ['tapete', 'Tapete / banqueta'], ['careta', 'Casco con careta anti arco eléctrico'], ['impermeable', 'Impermeable'], ['botas_hule', 'Botas de hule']] },
@@ -96,7 +96,12 @@ const photoSrc = v => !v ? '' : String(v).startsWith('local:') ? (S.photos[v] ||
 
 /* ---------------- sincronización ---------------- */
 let syncTimer = null;
-function queueSync(ms = 800) { clearTimeout(syncTimer); syncTimer = setTimeout(sync, ms); }
+function queueSync(ms = 800) { clearTimeout(syncTimer); syncTimer = setTimeout(sync, ms); bgSync(); }
+// Envío en segundo plano: el teléfono lo hace en cuanto recupera internet, aunque la app esté cerrada (Android/Chrome).
+function bgSync() {
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  navigator.serviceWorker.ready.then(r => r.sync && r.sync.register('epp-push')).catch(() => { });
+}
 
 async function api(method, body) {
   if (method === 'GET') {
@@ -113,34 +118,12 @@ async function sync() {
   if (!navigator.onLine) { status(); return; }
   S.syncing = true; S.syncErr = ''; status();
   try {
-    // 1) enviar pendientes
-    let guard = 0;
-    while (guard++ < 50) {
-      const out = await DB.all('outbox');
-      if (!out.length) break;
-      const batch = [], photos = {}; let size = 0;
-      for (const o of out) {
-        const r = await DB.get(o.t, o.id);
-        if (!r) { await DB.del('outbox', o.k); continue; }
-        for (const v of Object.values(r)) {
-          if (typeof v === 'string' && v.startsWith('local:') && !photos[v]) {
-            const p = await DB.get('photos', v); if (p) { photos[v] = p.data; size += p.data.length; }
-          }
-        }
-        batch.push({ t: o.t, r, k: o.k, ua: r.actualizado_en });
-        if (size > 3.5e6 || batch.length >= 25) break;
-      }
-      if (!batch.length) break;
-      const res = await api('POST', { token: CFG.TOKEN, user: S.me ? S.me.nombre : '', pin: S.pin || '', ops: batch.map(b => ({ t: b.t, r: b.r })), photos });
-      if (res && res.error === 'pin') { S.syncing = false; S.loginMsg = 'Tu PIN cambió o no es válido. Vuelve a entrar; tus capturas siguen guardadas en el teléfono.'; logout(); return; }
-      if (!res || !res.ok) throw new Error(res && res.error || 'Error del servidor');
-      for (const [l, url] of Object.entries(res.photoMap || {})) await swapPhoto(l, url);
-      for (const b of batch) {
-        const cur = await DB.get(b.t, b.r.id);
-        if (!cur || cur.actualizado_en === b.ua) await DB.del('outbox', b.k);
-      }
-      if (res.rejected && res.rejected.length) toast('No se guardaron ' + res.rejected.length + ' cambio(s): ' + res.rejected[0].why, true);
-    }
+    // 1) enviar pendientes (mismo código que usa el envío en segundo plano)
+    if (S.me) await EPPSync.setSession(S.me.nombre, S.pin);
+    const pr = await EPPSync.push();
+    if (pr.pinError) { S.syncing = false; S.loginMsg = 'Tu PIN cambió o no es válido. Vuelve a entrar; tus capturas siguen guardadas en el teléfono.'; logout(); return; }
+    if (pr.rejected.length) toast('No se guardaron ' + pr.rejected.length + ' cambio(s): ' + pr.rejected[0].why, true);
+    if (pr.pushed) await loadLocal();
     // 2) traer todo
     const data = await api('GET');
     if (!data || !data.ok) throw new Error(data && data.error || 'Error al descargar');
@@ -158,7 +141,8 @@ async function sync() {
     S.pending = (await DB.all('outbox')).length;
     if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u) { S.me = u; ls.set('epp_me', { id: u.id }); } }
   } catch (e) {
-    S.syncErr = 'No se pudo sincronizar (' + (e.message || e) + '). Se reintentará.';
+    S.syncErr = navigator.onLine ? 'Sin respuesta del servidor; se reintentará en unos segundos.' : '';
+    bgSync(); queueSync(30000);
   }
   S.syncing = false; render();
 }
@@ -214,7 +198,7 @@ function renderLogin() {
   if ($('#pinOk')) { $('#pinOk').onclick = ok; $('#pin').onkeydown = e => { if (e.key === 'Enter') ok(); }; $('#pinCancel').onclick = () => $('#pinBox').classList.add('hide'); }
   if ($('#retry')) $('#retry').onclick = () => sync();
 }
-function login(u, pin) { S.loginMsg = ''; S.me = u; S.pin = pin; ls.set('epp_me', { id: u.id, pin }); location.hash = '#nueva'; render(); queueSync(100); }
+function login(u, pin) { S.loginMsg = ''; S.me = u; S.pin = pin; ls.set('epp_me', { id: u.id, pin }); EPPSync.setSession(u.nombre, pin); location.hash = '#nueva'; render(); queueSync(100); }
 function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
 
 /* ---------------- router / shell ---------------- */
@@ -407,7 +391,7 @@ function cameraModal() {
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false }); }
     catch (e) { return res(null); }
-    const w = document.createElement('div'); w.className = 'cam';
+    const w = document.createElement('div'); w.className = 'camview';
     w.innerHTML = `<video playsinline autoplay muted></video><canvas class="hide"></canvas>
       <div class="camb"><button class="btn" data-c="x">Cancelar</button><button class="shot" data-c="shot" aria-label="Tomar foto"></button><button class="btn hide" data-c="again">Repetir</button><button class="btn pri hide" data-c="ok">Usar foto</button></div>`;
     document.body.appendChild(w);
@@ -889,8 +873,12 @@ function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.classNa
   await loadLocal();
   const sess = ls.get('epp_me', null);
   if (sess) { const u = S.Usuarios.find(x => x.id === sess.id); if (u) { S.me = u; S.pin = sess.pin || null; } }
+  if (S.me) await EPPSync.setSession(S.me.nombre, S.pin);
   render();
   sync();
-  setInterval(() => { if (navigator.onLine) sync(); }, 120000);
+  // pendientes: reintenta cada 20 s; sin pendientes: actualiza lo de los demás cada 2 min
+  let tick = 0;
+  setInterval(() => { tick++; if (S.syncing) return; if (S.pending > 0 || tick % 6 === 0) sync(); }, 20000);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data === 'epp-pushed') { loadLocal().then(() => { render(); sync(); }); } });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) queueSync(300); });
 })();
