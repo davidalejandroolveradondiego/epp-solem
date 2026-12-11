@@ -243,13 +243,30 @@ window.addEventListener('offline', status);
 let F = null;
 function blankForm() {
   const d = new Date();
-  return { id: null, fecha: ymd(d), hora: hm(d), trabajador: '', empresa: '', puesto: '', planta: ls.get('epp_planta', 'Solem 1'), rate: {}, obs: {}, foto: {}, tiempo: '', observaciones: '', notificado: '', firma_t: '', firma_s: '', geo: null };
+  return { id: null, fecha: ymd(d), hora: hm(d), trabajador: '', empresa: '', puesto: '', planta: ls.get('epp_planta', 'Solem 1'), rate: {}, obs: {}, foto: {}, dias: {}, observaciones: '', notificado: '', firma_t: '', firma_s: '', geo: null };
 }
 const formDirty = () => F && (Object.keys(F.rate).length || F.trabajador || F.empresa);
 function saveDraft() { if (F && !F.id) ls.set('epp_draft', F); }
 
+const norm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+function canonical(field, v) { const t = String(v || '').replace(/\s+/g, ' ').trim(); const hit = suggestions(field).find(x => norm(x) === norm(t)); return hit || t; }
+function combo(inputSel, field, onPick) {
+  const inp = $(inputSel), box = document.createElement('div'); box.className = 'sugg hide'; inp.after(box);
+  const show = () => {
+    const q = norm(inp.value); const all = suggestions(field);
+    const list = all.filter(v => !q || norm(v).includes(q)).slice(0, 40);
+    if (!list.length || (list.length === 1 && norm(list[0]) === q)) { box.classList.add('hide'); return; }
+    box.innerHTML = list.map(v => `<button type="button" data-v="${esc(v)}">${esc(v)}</button>`).join('');
+    box.classList.remove('hide');
+  };
+  inp.addEventListener('focus', show); inp.addEventListener('input', show);
+  inp.addEventListener('blur', () => setTimeout(() => box.classList.add('hide'), 180));
+  box.addEventListener('pointerdown', e => { const b = e.target.closest('[data-v]'); if (!b) return; e.preventDefault(); inp.value = b.dataset.v; inp.dispatchEvent(new Event('input', { bubbles: true })); box.classList.add('hide'); if (onPick) onPick(b.dataset.v); });
+}
 function suggestions(field) {
-  return [...new Set(live('Inspecciones').map(r => (r[field] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const seen = new Map();
+  live('Inspecciones').sort((a, b) => String(b.creado_en).localeCompare(a.creado_en)).forEach(r => { const v = String(r[field] || '').replace(/\s+/g, ' ').trim(); if (v && !seen.has(norm(v))) seen.set(norm(v), v); });
+  return [...seen.values()].sort((a, b) => a.localeCompare(b, 'es'));
 }
 
 function renderForm() {
@@ -260,25 +277,17 @@ function renderForm() {
     <div class="grid">
       <label class="f">Fecha<input type="date" id="fFecha" value="${esc(F.fecha)}"></label>
       <label class="f">Hora<input type="time" id="fHora" value="${esc(F.hora)}"></label>
-      <label class="f">Nombre del trabajador<input id="fTrab" list="dlTrab" value="${esc(F.trabajador)}" autocomplete="off"></label>
-      <label class="f">Empresa<input id="fEmp" list="dlEmp" value="${esc(F.empresa)}" autocomplete="off"></label>
-      <label class="f">Puesto de trabajo<input id="fPuesto" list="dlPuesto" value="${esc(F.puesto)}" autocomplete="off"></label>
+      <label class="f">Nombre del trabajador<span class="cwrap"><input id="fTrab" value="${esc(F.trabajador)}" autocomplete="off"></span></label>
+      <label class="f">Empresa<span class="cwrap"><input id="fEmp" value="${esc(F.empresa)}" autocomplete="off"></span></label>
+      <label class="f">Puesto de trabajo<span class="cwrap"><input id="fPuesto" value="${esc(F.puesto)}" autocomplete="off"></span></label>
       <label class="f">Planta<select id="fPlanta">${PLANTAS.map(p => `<option ${p === F.planta ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
       <label class="f full">Supervisor que realiza la inspección<input value="${esc(editing ? F.supervisor : S.me.nombre)}" readonly></label>
     </div>
-    <datalist id="dlTrab">${suggestions('trabajador').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
-    <datalist id="dlEmp">${suggestions('empresa').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
-    <datalist id="dlPuesto">${suggestions('puesto').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
-    <p class="legend"><b>B</b> = Bueno · <b>R</b> = Regular · <b>M</b> = Malo · <b>N/A</b> = No aplica. Cada equipo en <b>M</b> requiere describir el daño, pide foto y genera un hallazgo con seguimiento.</p>
+    <p class="legend"><b>B</b> = Bueno · <b>R</b> = Regular · <b>M</b> = Malo · <b>N/A</b> = No aplica. Cada equipo en <b>M</b> requiere describir el daño, tomar foto y elegir su tiempo estimado de cierre; genera un hallazgo con seguimiento.</p>
     ${SECS.map((s, si) => `<div class="sec">
       <div class="sechd"><h2>${s.t}</h2><div class="row"><button class="btn sm" data-all="${s.k}" data-r="B">Todo B</button><button class="btn sm" data-all="${s.k}" data-r="N/A">No aplica</button></div></div>
       ${s.items.map(([k, n]) => itemRow(k, n, ITEMS.findIndex(x => x[0] === k) + 1)).join('')}
     </div>`).join('')}
-    <div id="tiempoBox" class="sec ${anyM() ? '' : 'hide'}">
-      <h3>Tiempo estimado de cierre de los hallazgos</h3>
-      <p class="mut sm">Se usa para la fecha compromiso de cada hallazgo de esta inspección.</p>
-      <div class="chips">${TIEMPOS.map(t => `<button class="chip ${String(F.tiempo) === String(t) ? 'on' : ''}" data-t="${t}">${t} día${t > 1 ? 's' : ''}</button>`).join('')}</div>
-    </div>
     <div class="sec">
       <label class="f">Observaciones generales<textarea id="fObsG" rows="2">${esc(F.observaciones)}</textarea></label>
       <div class="f" style="margin-top:12px">Trabajador notificado<div class="chips">${['Sí', 'No'].map(v => `<button class="chip ${F.notificado === v ? 'on' : ''}" data-n="${v}">${v}</button>`).join('')}</div></div>
@@ -304,8 +313,15 @@ function itemRow(k, n, i) {
     <div class="ihd"><span class="iname"><span class="num">${i}</span>${esc(n)}</span>
       <div class="rates">${RATES.map(x => `<button class="rt ${r === x ? 'on r' + x.replace('/', '') : ''}" data-k="${k}" data-v="${x}" aria-pressed="${r === x}">${x}</button>`).join('')}</div></div>
     <input class="obs ${need && !(F.obs[k] || '').trim() ? 'req' : ''}" data-obs="${k}" value="${esc(F.obs[k] || '')}" placeholder="${need ? 'Describe el daño o deterioro (obligatorio)' : r === 'R' ? 'Describe el desgaste (opcional)' : 'Observaciones'}">
-    ${r === 'M' ? `<div class="fotorow">${foto ? `<img src="${esc(photoSrc(foto))}" alt="Foto de evidencia"><button class="btn sm" data-foto="${k}">Cambiar foto</button>` : `<button class="btn sm cam req" data-foto="${k}">📷 Tomar foto (obligatoria)</button>`}</div>` : ''}
+    ${r === 'M' ? `<div class="fotorow">${foto ? `<img src="${esc(photoSrc(foto))}" alt="Foto de evidencia"><button class="btn sm" data-foto="${k}">Cambiar foto</button>` : `<button class="btn sm cam req" data-foto="${k}">📷 Tomar foto (obligatoria)</button>`}</div>
+    <div class="dias ${F.dias[k] ? '' : 'need'}"><span>Tiempo estimado de cierre:</span>${TIEMPOS.map(t => `<button class="chip sm ${String(F.dias[k]) === String(t) ? 'on' : ''}" data-dk="${k}" data-d="${t}">${t} día${t > 1 ? 's' : ''}</button>`).join('')}</div>` : ''}
   </div>`;
+}
+function parseDias(r) {
+  const out = {}; const t = String(r.tiempo_cierre || '');
+  if (/^\d+$/.test(t)) { ITEMS.forEach(([k]) => { if (r[k] === 'M') out[k] = t; }); return out; }
+  t.split(' | ').forEach(p => { const m = p.match(/^(.*): (\d+) días$/); if (m) { const it = ITEMS.find(([, n]) => n === m[1]); if (it) out[it[0]] = m[2]; } });
+  return out;
 }
 const anyM = () => Object.values(F.rate).includes('M');
 
@@ -317,14 +333,19 @@ function bindForm() {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.k) { F.rate[b.dataset.k] = F.rate[b.dataset.k] === b.dataset.v ? undefined : b.dataset.v; if (!F.rate[b.dataset.k]) delete F.rate[b.dataset.k]; redrawItem(b.dataset.k); }
     else if (b.dataset.all) { SECS.find(s => s.k === b.dataset.all).items.forEach(([k]) => { if (!F.rate[k] || b.dataset.r === 'N/A' || F.rate[k] === 'N/A') F.rate[k] = b.dataset.r; redrawItem(k); }); }
-    else if (b.dataset.t) { F.tiempo = b.dataset.t; $$('[data-t]').forEach(x => x.classList.toggle('on', x === b)); }
+    else if (b.dataset.dk) { F.dias[b.dataset.dk] = b.dataset.d; redrawItem(b.dataset.dk); }
     else if (b.dataset.n) { F.notificado = b.dataset.n; $$('[data-n]').forEach(x => x.classList.toggle('on', x === b)); }
     else if (b.dataset.clr) { F[b.dataset.clr] = ''; const box = $('#box_' + b.dataset.clr); box.querySelector('img')?.remove(); const c = $('#cv_' + b.dataset.clr); c.getContext('2d').clearRect(0, 0, c.width, c.height); saveDraft(); return; }
-    else if (b.dataset.foto) { const k = b.dataset.foto; const url = await pickPhoto(); if (url) { F.foto[k] = await savePhoto(url); redrawItem(k); } }
+    else if (b.dataset.foto) { const k = b.dataset.foto; const url = await takePhoto([ITEM_NAME[k] + ' — Malo', [fmtD(F.fecha) + ' ' + hm(new Date()), F.trabajador, F.planta].filter(Boolean).join(' · ')]); if (url) { F.foto[k] = await savePhoto(url); redrawItem(k); } }
     else return;
     saveDraft(); summary();
   };
   $('#main').oninput = e => { const k = e.target.dataset.obs; if (k) { F.obs[k] = e.target.value; e.target.classList.toggle('req', F.rate[k] === 'M' && !e.target.value.trim()); saveDraft(); } };
+  combo('#fTrab', 'trabajador', v => {
+    const last = live('Inspecciones').filter(r => norm(r.trabajador) === norm(v)).sort((a, b) => String(b.creado_en).localeCompare(a.creado_en))[0];
+    if (last) { if (!F.empresa) { F.empresa = last.empresa; $('#fEmp').value = last.empresa; } if (!F.puesto) { F.puesto = last.puesto; $('#fPuesto').value = last.puesto; } saveDraft(); }
+  });
+  combo('#fEmp', 'empresa'); combo('#fPuesto', 'puesto');
   ['firma_t', 'firma_s'].forEach(k => sigPad(k));
   if (!F.id && !F.geo) getGeo().then(g => { if (F && !F.id) F.geo = g; });
   $('#btnSave').onclick = saveInspection;
@@ -334,7 +355,6 @@ function bindForm() {
 function redrawItem(k) {
   const el = $('#it_' + k); const i = ITEMS.findIndex(x => x[0] === k) + 1;
   const tmp = document.createElement('div'); tmp.innerHTML = itemRow(k, ITEM_NAME[k], i); el.replaceWith(tmp.firstElementChild);
-  $('#tiempoBox').classList.toggle('hide', !anyM());
 }
 function summary() {
   const c = { B: 0, R: 0, M: 0, 'N/A': 0 }; Object.values(F.rate).forEach(v => c[v]++);
@@ -370,27 +390,69 @@ function getGeo(timeout = 15000) {
       { enableHighAccuracy: true, timeout, maximumAge: 120000 });
   });
 }
-function pickPhoto() {
+/* Cámara: solo fotos tomadas en el momento, con pie de foto impreso */
+async function takePhoto(caption) {
+  let canvas = null;
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    const r = await cameraModal();
+    if (r === 'cancel') return null;
+    canvas = r;
+  }
+  if (!canvas) canvas = await cameraInputFallback();
+  if (!canvas) return null;
+  return stamp(canvas, caption);
+}
+function cameraModal() {
+  return new Promise(async res => {
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false }); }
+    catch (e) { return res(null); }
+    const w = document.createElement('div'); w.className = 'cam';
+    w.innerHTML = `<video playsinline autoplay muted></video><canvas class="hide"></canvas>
+      <div class="camb"><button class="btn" data-c="x">Cancelar</button><button class="shot" data-c="shot" aria-label="Tomar foto"></button><button class="btn hide" data-c="again">Repetir</button><button class="btn pri hide" data-c="ok">Usar foto</button></div>`;
+    document.body.appendChild(w);
+    const v = w.querySelector('video'), c = w.querySelector('canvas'); v.srcObject = stream;
+    const end = out => { stream.getTracks().forEach(t => t.stop()); w.remove(); res(out); };
+    w.onclick = e => {
+      const b = e.target.closest('[data-c]'); if (!b) return;
+      const a = b.dataset.c;
+      if (a === 'x') end('cancel');
+      if (a === 'shot') { if (!v.videoWidth) return; c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0); v.classList.add('hide'); c.classList.remove('hide'); w.querySelector('.shot').classList.add('hide'); w.querySelectorAll('[data-c=again],[data-c=ok]').forEach(x => x.classList.remove('hide')); }
+      if (a === 'again') { v.classList.remove('hide'); c.classList.add('hide'); w.querySelector('.shot').classList.remove('hide'); w.querySelectorAll('[data-c=again],[data-c=ok]').forEach(x => x.classList.add('hide')); }
+      if (a === 'ok') end(c);
+    };
+  });
+}
+function cameraInputFallback() {
   return new Promise(res => {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
-    inp.onchange = async () => { const f = inp.files[0]; if (!f) return res(null); res(await compress(f)); };
+    inp.onchange = () => {
+      const f = inp.files[0]; if (!f) return res(null);
+      if (Date.now() - f.lastModified > 3 * 60 * 1000) { toast('La foto debe tomarse con la cámara en este momento (no del carrete)', true); return res(null); }
+      const img = new Image(), url = URL.createObjectURL(f);
+      img.onload = () => { const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').drawImage(img, 0, 0); URL.revokeObjectURL(url); res(c); };
+      img.onerror = () => res(null); img.src = url;
+    };
     inp.click();
   });
 }
-function compress(file, max = 1280, q = 0.72) {
-  return new Promise(res => {
-    const img = new Image(); const url = URL.createObjectURL(file);
-    img.onload = () => {
-      const s = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
-      res(c.toDataURL('image/jpeg', q));
-    };
-    img.onerror = () => res(null);
-    img.src = url;
+function stamp(src, lines, max = 1280, q = 0.74) {
+  const s = Math.min(1, max / Math.max(src.width, src.height));
+  const W = Math.round(src.width * s), Hi = Math.round(src.height * s);
+  const fs = Math.max(18, Math.round(W / 30)), pad = Math.round(fs * 0.6), bandH = Math.round(fs * 1.25 * lines.length + pad * 2);
+  const c = document.createElement('canvas'); c.width = W; c.height = Hi + bandH;
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0, W, Hi);
+  g.fillStyle = '#3a3a3a'; g.fillRect(0, Hi, W, bandH);
+  g.fillStyle = '#be1e37'; g.fillRect(0, Hi, Math.round(fs * 0.35), bandH);
+  g.fillStyle = '#fff'; g.textBaseline = 'top';
+  lines.forEach((t, i) => {
+    g.font = `${i === 0 ? 700 : 500} ${i === 0 ? fs : Math.round(fs * 0.85)}px Barlow, Arial, sans-serif`;
+    let txt = String(t); while (g.measureText(txt).width > W - pad * 3 && txt.length > 4) txt = txt.slice(0, -2);
+    if (txt !== String(t)) txt = txt.slice(0, -1) + '…';
+    g.fillText(txt, pad * 1.6, Hi + pad + i * fs * 1.25);
   });
+  return c.toDataURL('image/jpeg', q);
 }
-
 async function saveInspection() {
   const errs = [];
   if (!F.fecha) errs.push(['#fFecha', 'Falta la fecha']);
@@ -402,8 +464,8 @@ async function saveInspection() {
     if (!r) { errs.push(['#it_' + k, 'Califica: ' + n]); continue; }
     if (r === 'M' && !(F.obs[k] || '').trim()) errs.push(['#it_' + k, 'Describe el daño de: ' + n]);
     if (r === 'M' && !F.foto[k]) errs.push(['#it_' + k, 'Toma la foto de: ' + n]);
+    if (r === 'M' && !F.dias[k]) errs.push(['#it_' + k, 'Elige el tiempo de cierre de: ' + n]);
   }
-  if (anyM() && !F.tiempo) errs.push(['#tiempoBox', 'Elige el tiempo estimado de cierre']);
   if (!F.notificado) errs.push(['[data-n]', 'Indica si el trabajador fue notificado']);
   if (!F.firma_t) errs.push(['#box_firma_t', 'Falta la firma del trabajador']);
   if (!F.firma_s) errs.push(['#box_firma_s', 'Falta la firma del supervisor']);
@@ -422,7 +484,7 @@ async function saveInspection() {
   const firmaT = await sigRef(F.firma_t), firmaS = await sigRef(F.firma_s);
   const prev = editing ? S.Inspecciones.find(r => r.id === F.id) : null;
   const rec = prev ? { ...prev } : { id: uid('I'), folio: folio('INS'), supervisor: S.me.nombre, creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
-  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: F.trabajador.trim(), empresa: F.empresa.trim(), puesto: F.puesto.trim(), tiempo_cierre: anyM() ? String(F.tiempo) : '', observaciones: F.observaciones.trim(), notificado: F.notificado, firma_trabajador: firmaT, firma_supervisor: firmaS });
+  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: canonical('trabajador', F.trabajador), empresa: canonical('empresa', F.empresa), puesto: canonical('puesto', F.puesto), tiempo_cierre: ITEMS.filter(([k]) => F.rate[k] === 'M').map(([k, n]) => `${n}: ${F.dias[k]} días`).join(' | '), observaciones: F.observaciones.trim(), notificado: F.notificado, firma_trabajador: firmaT, firma_supervisor: firmaS });
   if (!editing) { const g = F.geo || {}; Object.assign(rec, { lat: g.lat || '', lng: g.lng || '', precision_m: g.acc != null ? String(g.acc) : '', ubicacion_ts: g.ts || '', ubicacion_estado: g.estado || 'No disponible' }); }
   ITEMS.forEach(([k]) => { rec[k] = F.rate[k]; rec[k + '_obs'] = (F.obs[k] || '').trim(); rec[k + '_foto'] = F.rate[k] === 'M' ? (F.foto[k] || '') : ''; });
   await save('Inspecciones', rec, { silent: true });
@@ -433,7 +495,7 @@ async function saveInspection() {
     await save('Hallazgos', {
       id: uid('H'), folio: folio('HAL'), inspeccion_id: rec.id, inspeccion_folio: rec.folio, fecha_deteccion: rec.fecha, planta: rec.planta,
       supervisor: rec.supervisor, trabajador: rec.trabajador, empresa: rec.empresa, equipo: n, estado: 'M', descripcion: rec[k + '_obs'],
-      foto: rec[k + '_foto'], accion: 'Reemplazo', responsable: rec.supervisor, fecha_compromiso: addDays(rec.fecha, Number(F.tiempo || 7)),
+      foto: rec[k + '_foto'], accion: 'Reemplazo', responsable: rec.supervisor, fecha_compromiso: addDays(rec.fecha, Number(F.dias[k] || 7)),
       estatus: 'Abierto', fecha_cierre: '', nota_cierre: '', foto_cierre: '', verifico: '', fecha_verificacion: '', comentario_verificacion: '', creado_en: nowISO(), eliminado: ''
     }, { silent: true });
     nh++;
@@ -523,7 +585,9 @@ function openHallazgo(id) {
 async function addSeg(h, avance, estatus, foto) {
   await save('Seguimiento', { id: uid('S'), hallazgo_id: h.id, fecha: today(), registro: S.me.nombre, avance, estatus, foto: foto || '', creado_en: nowISO(), eliminado: '' }, { silent: true });
 }
-function formModal(title, fields, onOk, okLabel = 'Guardar') {
+let photoCaption = null;
+function formModal(title, fields, onOk, okLabel = 'Guardar', caption = null) {
+  photoCaption = caption;
   const fotos = {};
   modal(`<h2>${title}</h2>${fields.map(f => f.type === 'foto'
     ? `<div class="f">${f.label}<div class="fotorow" id="fr_${f.k}"><button class="btn sm cam ${f.req ? 'req' : ''}" data-ph="${f.k}">📷 Tomar foto${f.req ? ' (obligatoria)' : ''}</button></div></div>`
@@ -532,7 +596,7 @@ function formModal(title, fields, onOk, okLabel = 'Guardar') {
     <p class="err" id="mErr"></p><div class="acts"><button class="btn pri" id="mOk">${okLabel}</button><button class="btn" id="mCancel">Cancelar</button></div>`);
   $('#modal').onclick = async e => {
     const p = e.target.closest('[data-ph]');
-    if (p) { const url = await pickPhoto(); if (url) { fotos[p.dataset.ph] = await savePhoto(url); $('#fr_' + p.dataset.ph).innerHTML = `<img src="${url}" alt=""><button class="btn sm" data-ph="${p.dataset.ph}">Cambiar foto</button>`; } }
+    if (p) { const url = await takePhoto(photoCaption || ['Foto', fmtD(today()) + ' ' + hm(new Date())]); if (url) { fotos[p.dataset.ph] = await savePhoto(url); $('#fr_' + p.dataset.ph).innerHTML = `<img src="${url}" alt=""><button class="btn sm" data-ph="${p.dataset.ph}">Cambiar foto</button>`; } }
   };
   $('#mCancel').onclick = closeModal;
   $('#mOk').onclick = async () => {
@@ -549,14 +613,14 @@ function hAvance(h) {
     await addSeg(h, v.avance, 'En proceso', v.foto);
     await save('Hallazgos', { ...h, estatus: 'En proceso' }, { silent: true });
     toast('Avance registrado');
-  });
+  }, 'Guardar', [`Avance ${h.folio} — ${h.equipo}`, `${fmtD(today())} ${hm(new Date())} · ${S.me.nombre}`]);
 }
 function hAtender(h) {
   formModal('Marcar como atendido', [{ k: 'fecha', label: 'Fecha en que se atendió', type: 'date', v: today(), req: true }, { k: 'nota', label: 'Qué se hizo (nota de cierre)', type: 'textarea', req: true }, { k: 'foto', label: 'Foto de cierre', type: 'foto', req: true }], async v => {
     await save('Hallazgos', { ...h, estatus: 'Por verificar', fecha_cierre: v.fecha, nota_cierre: v.nota, foto_cierre: v.foto }, { silent: true });
     await addSeg(h, 'Atendido: ' + v.nota, 'Por verificar', v.foto);
     toast('Hallazgo enviado a "Por verificar"');
-  }, 'Enviar a verificación');
+  }, 'Enviar a verificación', [`Cierre ${h.folio} — ${h.equipo}`, `${fmtD(today())} ${hm(new Date())} · ${h.trabajador} · ${h.planta}`]);
 }
 function hCerrar(h) {
   formModal('Cerrar hallazgo', [{ k: 'com', label: 'Comentario de verificación (opcional)', type: 'textarea' }], async v => {
@@ -605,7 +669,7 @@ function openInspeccion(id) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Inspección ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
     <dl class="kv"><dt>Trabajador</dt><dd>${esc(r.trabajador)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Puesto</dt><dd>${esc(r.puesto)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
-    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(r.tiempo_cierre)} día(s)</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${isCoord() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(/^\d+$/.test(r.tiempo_cierre) ? r.tiempo_cierre + ' día(s)' : r.tiempo_cierre.split(' | ').join('<br>')).replace(/&lt;br&gt;/g, '<br>')}</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${isCoord() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
     ${SECS.map(s => `<h3>${s.t}</h3><ul class="ilist">${s.items.map(([k, n]) => `<li><span class="mini r${String(r[k]).replace('/', '')}">${esc(r[k] || '—')}</span><span>${esc(n)}${r[k + '_obs'] ? `<br><i class="mut">${esc(r[k + '_obs'])}</i>` : ''}${r[k + '_foto'] ? `<br><img src="${esc(photoSrc(r[k + '_foto']))}" alt="">` : ''}</span></li>`).join('')}</ul>`).join('')}
     ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
     ${(r.firma_trabajador || r.firma_supervisor) ? `<h3>Firmas</h3><div class="pics">${r.firma_trabajador ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_trabajador))}" alt=""><figcaption>Trabajador</figcaption></figure>` : ''}${r.firma_supervisor ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_supervisor))}" alt=""><figcaption>Supervisor</figcaption></figure>` : ''}</div>` : ''}
@@ -615,7 +679,7 @@ function openInspeccion(id) {
     const a = e.target.closest('[data-a]'); if (!a) return;
     if (a.dataset.a === 'x') closeModal();
     if (a.dataset.a === 'pdf') informe(r);
-    if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, tiempo: r.tiempo_cierre, observaciones: r.observaciones, notificado: r.notificado, firma_t: r.firma_trabajador || '', firma_s: r.firma_supervisor || '' }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#nueva'; render(); }
+    if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, dias: parseDias(r), observaciones: r.observaciones, notificado: r.notificado, firma_t: r.firma_trabajador || '', firma_s: r.firma_supervisor || '' }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#nueva'; render(); }
     if (a.dataset.a === 'del') confirmBox(`¿Eliminar la inspección ${r.folio}${hs.length ? ' y sus ' + hs.length + ' hallazgo(s)' : ''}?`, 'Eliminar', async () => {
       await save('Inspecciones', { ...r, eliminado: 'TRUE' }, { silent: true });
       for (const h of hs) await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true });
@@ -700,11 +764,12 @@ function informe(r) {
   const abs = u => new URL(u, location.href).href;
   const img = v => { const s = photoSrc(v); return s ? (s.startsWith('data:') ? s : abs(s)) : ''; };
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === r.id);
+  const dias = parseDias(r);
   const table = (title, sec) => `${title ? `<div class="stitle">${title}</div>` : ''}<table class="t"><thead><tr><th class="no" rowspan="2">No</th><th class="eq" rowspan="2">Equipo</th><th colspan="3">Estado en que<br>se encuentra</th><th class="ob" rowspan="2">Observaciones</th></tr><tr class="sub"><th></th><th></th><th></th></tr></thead><tbody>
-    ${sec.items.map(([k], i) => { const v = r[k]; const cell = x => `<td class="rt ${v === x ? 'on r' + x : ''}">${v === x ? `<span>${x}</span>` : x}</td>`; const ob = [v === 'N/A' ? 'No aplica' : '', r[k + '_obs']].filter(Boolean).join(' · '); return `<tr><td class="no">${i + 1}</td><td class="eq">${esc(FMT_NAMES[k] || ITEM_NAME[k])}</td>${cell('B')}${cell('R')}${cell('M')}<td class="ob">${esc(ob)}</td></tr>`; }).join('')}</tbody></table>`;
+    ${sec.items.map(([k], i) => { const v = r[k]; const cell = x => `<td class="rt ${v === x ? 'on r' + x : ''}">${v === x ? `<span>${x}</span>` : x}</td>`; const ob = [v === 'N/A' ? 'No aplica' : '', r[k + '_obs'], v === 'M' && dias[k] ? `Cierre estimado: ${dias[k]} días` : ''].filter(Boolean).join(' · '); return `<tr><td class="no">${i + 1}</td><td class="eq">${esc(FMT_NAMES[k] || ITEM_NAME[k])}</td>${cell('B')}${cell('R')}${cell('M')}<td class="ob">${esc(ob)}</td></tr>`; }).join('')}</tbody></table>`;
   const fotos = ITEMS.filter(([k]) => r[k + '_foto']).map(([k, n]) => `<figure><img src="${esc(img(r[k + '_foto']))}" alt=""><figcaption><b>${esc(n)}</b> (M): ${esc(r[k + '_obs'])}</figcaption></figure>`).join('');
   const c = counts(r);
-  const obsTxt = [r.observaciones, r.tiempo_cierre ? `Tiempo estimado de cierre de hallazgos: ${r.tiempo_cierre} día(s).` : '', `Trabajador notificado: ${r.notificado || '—'}.`, `Resultado: ${c.B} B · ${c.R} R · ${c.M} M · ${c['N/A']} N/A.`].filter(Boolean).map(esc).join('<br>');
+  const obsTxt = [r.observaciones, `Trabajador notificado: ${r.notificado || '—'}.`, `Resultado: ${c.B} B · ${c.R} R · ${c.M} M · ${c['N/A']} N/A.`].filter(Boolean).map(esc).join('<br>');
   const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Inspección EPP ${esc(r.folio)} - ${esc(r.trabajador)}</title>
 <style>
 @page{size:letter;margin:14mm 16mm}

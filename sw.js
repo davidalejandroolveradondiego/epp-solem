@@ -1,5 +1,5 @@
 // Service worker: la app abre sin señal; las fotos ya vistas quedan guardadas.
-const VERSION = 'epp-solem-v2';
+const VERSION = 'epp-solem-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg'];
 
 self.addEventListener('install', e => {
