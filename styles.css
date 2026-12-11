@@ -137,6 +137,7 @@ tbody tr[data-i]{cursor:pointer}tbody tr[data-i]:hover{background:#fafafa}
 .adduser{display:flex;gap:8px;margin:14px 0}.adduser input{margin:0}
 .ulist2{list-style:none;padding:0;margin:0}
 .ulist2 li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.ulist2 li{flex-wrap:wrap}.ulist2 li .row{flex-wrap:wrap;justify-content:flex-end;gap:6px}
 
 /* reportes */
 .repf{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px}

@@ -139,7 +139,7 @@ async function sync() {
     }
     S.lastSync = nowISO(); await DB.put('meta', { k: 'lastSync', v: S.lastSync });
     S.pending = (await DB.all('outbox')).length;
-    if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u) { S.me = u; ls.set('epp_me', { id: u.id, pin: S.pin }); } }
+    if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u && (u.eliminado === 'TRUE' || u.activo === 'No') && u.rol !== 'coordinador') { S.me = null; S.pin = null; localStorage.removeItem('epp_me'); EPPSync.setSession('', ''); S.loginMsg = 'Tu usuario fue dado de baja por el coordinador.'; } else if (u) { S.me = u; ls.set('epp_me', { id: u.id, pin: S.pin }); } }
   } catch (e) {
     S.syncErr = navigator.onLine ? 'Sin respuesta del servidor; se reintentará en unos segundos.' : '';
     bgSync(); queueSync(30000);
@@ -868,7 +868,7 @@ function renderUsuarios() {
     <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador entra con PIN y es el único que puede cerrar hallazgos, editar o eliminar registros y ver reportes.</p>
     <div class="adduser"><input id="uNew" placeholder="Nombre del nuevo supervisor"><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar supervisor</button></div>
     <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
-      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button>`}</div></li>`).join('')}</ul>
+      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
   </section>`;
   $('#uAdd').onclick = async () => {
     const n = $('#uNew').value.trim(), pin = $('#uPin').value.trim(); if (!n) return toast('Escribe el nombre', true);
@@ -882,6 +882,12 @@ function renderUsuarios() {
     formModal('PIN de ' + esc(u.nombre), [{ k: 'p1', label: 'Nuevo PIN (4 a 8 dígitos)', type: 'tel', req: true }], async v => {
       if (!/^\d{4,8}$/.test(v.p1)) { toast('El PIN debe tener de 4 a 8 dígitos', true); throw new Error('pin'); }
       await save('Usuarios', { ...u, pin_hash: await pinHash(u.id, v.p1) }, { silent: true }); toast(`PIN de ${u.nombre} actualizado: ${v.p1}`);
+    });
+  });
+  $$('[data-del]').forEach(b => b.onclick = () => {
+    const u = S.Usuarios.find(x => x.id === b.dataset.del); if (!u || u.rol === 'coordinador') return;
+    confirmBox(`¿Eliminar a ${u.nombre} de la lista de supervisores? Ya no podrá entrar a la app. Sus inspecciones y hallazgos registrados se conservan.`, 'Eliminar', async () => {
+      await save('Usuarios', { ...u, activo: 'No', eliminado: 'TRUE' }, { silent: true }); render(); queueSync(200); toast(`${u.nombre} fue eliminado de la lista`);
     });
   });
   $$('[data-tog]').forEach(b => b.onclick = async () => { const u = S.Usuarios.find(x => x.id === b.dataset.tog); await save('Usuarios', { ...u, activo: u.activo === 'No' ? 'Sí' : 'No' }); });
