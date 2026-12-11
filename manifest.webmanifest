@@ -1,7 +1,7 @@
 {
-  "name": "Inspección diaria de EPP · Solem",
-  "short_name": "EPP Solem",
-  "description": "Inspección de EPP y seguimiento de hallazgos · Planta Solar Fotovoltaica Solem 1 y Solem 2",
+  "name": "H&S Solem",
+  "short_name": "H&S Solem",
+  "description": "Inspecciones de EPP y de sitios de trabajo con seguimiento de hallazgos · Planta Solar Fotovoltaica Solem 1 y Solem 2",
   "lang": "es-MX",
   "start_url": "./",
   "scope": "./",
@@ -10,7 +10,17 @@
   "background_color": "#1d1f22",
   "theme_color": "#1d1f22",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
   ]
 }

@@ -208,3 +208,34 @@ img.broken{background:var(--card);color:transparent;min-height:60px;min-width:60
 .flbar select,.flbar input{width:100%;min-width:0}
 .flnote{margin:2px 0 10px}
 @media (max-width:700px){.flbar{grid-template-columns:1fr 1fr}.flbar .f:nth-child(-n+2){grid-column:1/-1}.flbar [data-flclear]{grid-column:1/-1}}
+/* inicio */
+.inicio h2{margin:6px 0 14px}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pcard{display:flex;flex-direction:column;gap:6px;padding:22px 20px;border:1px solid var(--line);border-top:6px solid #be1e37;border-radius:12px;background:var(--card);color:var(--ink);text-decoration:none;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.pcard:hover,.pcard:focus-visible{border-color:#be1e37;box-shadow:0 2px 10px rgba(190,30,55,.18)}
+.pcard .pic{font-size:40px;line-height:1}
+.pcard b{font-size:21px}
+.pcard span{color:var(--mut)}
+.pcard small{margin-top:4px;font-size:13px;color:var(--mut)}.pcard small em{color:#be1e37;font-style:normal;font-weight:600}
+.hlink{display:inline-block;margin-top:18px;color:var(--ink)}
+@media (max-width:700px){.pick{grid-template-columns:1fr}.pcard{padding:18px 16px}}
+/* sitio de trabajo */
+.ftitle{margin:4px 0 12px}
+.sq .sqq{display:flex;gap:4px;font-weight:600;line-height:1.35;margin-bottom:8px}
+.sq .sqq .num{flex:none}
+.sq .rates{align-items:center;margin-bottom:8px}
+.sq .rt{width:56px}.sq .rt[data-v="N/A"]{width:56px}
+.nc{color:var(--m);font-weight:700;font-size:13px;margin-left:8px}
+.sq .fotorow{margin-top:8px}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;background:#eceff3;color:#3a3a3a;margin:2px 0}
+.tag.tS{background:#fde7ea;color:#be1e37}
+.flbar.wt{grid-template-columns:1.4fr 2fr 1.2fr 1fr 1fr auto}
+@media (max-width:700px){.flbar.wt .f:nth-child(-n+3){grid-column:1/-1}}
+@media print{.pbreak{break-before:page}}
+/* módulos */
+#modbar{display:flex;align-items:center;gap:12px;padding-top:8px;min-height:0}
+#modbar:empty{display:none}
+#modbar .home{color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:5px 12px;border:1px solid rgba(255,255,255,.35);border-radius:16px;white-space:nowrap}
+#modbar .home:hover{background:rgba(255,255,255,.1)}
+#modbar .modname{color:#ffd000;font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body[data-mod="inicio"] .navbar{display:none}
