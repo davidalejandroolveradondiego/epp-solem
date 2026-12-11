@@ -1,0 +1,685 @@
+/* Inspección diaria de EPP · Solem 1 y Solem 2 — app offline con sincronización a Google Sheets */
+'use strict';
+const CFG = window.EPP_CONFIG || {};
+const SECS = [
+  { k: 'gen', t: 'Equipo de protección personal', items: [['casco', 'Casco de seguridad'], ['lentes', 'Lentes de seguridad'], ['chaleco', 'Chaleco con reflejantes'], ['playera', 'Playera manga larga'], ['guantes_mec', 'Guantes protección mecánica'], ['pantalon', 'Pantalón en buen estado'], ['polainas', 'Polainas viboreras'], ['botas_seg', 'Botas de seguridad']] },
+  { k: 'esp', t: 'EPP específico', items: [['guantes_c0', 'Guantes Clase 0 (3 capas)'], ['loto', 'Candados LOTO (2) y tarjetas'], ['tapete', 'Tapete / banqueta'], ['careta', 'Casco con careta anti arco eléctrico'], ['impermeable', 'Impermeable'], ['botas_hule', 'Botas de hule']] },
+  { k: 'her', t: 'Herramientas de trabajo', items: [['caja', 'Caja de herramientas ordenada y limpia'], ['completas', 'Herramientas completas'], ['mecanica', 'Estado de herramienta mecánica'], ['electrica', 'Estado de herramienta eléctrica con aislamiento'], ['multimetro', 'Multímetro']] }
+];
+const ITEMS = SECS.flatMap(s => s.items);
+const ITEM_NAME = Object.fromEntries(ITEMS);
+const RATES = ['B', 'R', 'M', 'N/A'];
+const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios'];
+const PLANTAS = ['Solem 1', 'Solem 2'];
+const TIEMPOS = [1, 3, 7, 15, 30];
+
+/* ---------------- utilidades ---------------- */
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const today = () => ymd(new Date());
+const hm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const addDays = (s, n) => { const [y, m, d] = s.split('-').map(Number); return ymd(new Date(y, m - 1, d + n)); };
+const fmtD = s => { if (!s) return '—'; const [y, m, d] = String(s).slice(0, 10).split('-'); return d && m ? `${d}/${m}/${y}` : s; };
+const rnd = n => Math.random().toString(36).slice(2, 2 + n).toUpperCase().padEnd(n, '0');
+const uid = p => p + '-' + Date.now().toString(36).toUpperCase() + rnd(4);
+const folio = p => { const d = new Date(); return `${p}-${String(d.getFullYear()).slice(2)}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${rnd(4)}`; };
+const nowISO = () => new Date().toISOString();
+const daysBetween = (a, b) => { const A = new Date(a + 'T00:00:00'), B = new Date(b + 'T00:00:00'); return Math.round((B - A) / 864e5); };
+async function sha256(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }, del(k) { try { localStorage.removeItem(k); } catch (e) { } } };
+
+/* ---------------- IndexedDB ---------------- */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('epp-solem', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        TABLES.forEach(t => d.createObjectStore(t, { keyPath: 'id' }));
+        d.createObjectStore('outbox', { keyPath: 'k' });
+        d.createObjectStore('photos', { keyPath: 'id' });
+        d.createObjectStore('meta', { keyPath: 'k' });
+      };
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  tx(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(store, mode); const s = t.objectStore(store); let out;
+      const r = fn(s); if (r) r.onsuccess = () => out = r.result;
+      t.oncomplete = () => res(out); t.onerror = () => rej(t.error);
+    });
+  },
+  get(s, k) { return this.tx(s, 'readonly', st => st.get(k)); },
+  all(s) { return this.tx(s, 'readonly', st => st.getAll()); },
+  put(s, v) { return this.tx(s, 'readwrite', st => st.put(v)); },
+  del(s, k) { return this.tx(s, 'readwrite', st => st.delete(k)); },
+  replaceAll(s, rows) { return this.tx(s, 'readwrite', st => { st.clear(); rows.forEach(r => st.put(r)); }); }
+};
+
+/* ---------------- estado ---------------- */
+const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], photos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'nueva', hFilter: 'pend', editId: null };
+const live = t => S[t].filter(r => r.eliminado !== 'TRUE');
+const isCoord = () => S.me && S.me.rol === 'coordinador';
+
+async function loadLocal() {
+  for (const t of TABLES) S[t] = await DB.all(t);
+  const ph = await DB.all('photos'); S.photos = Object.fromEntries(ph.map(p => [p.id, p.data]));
+  S.pending = (await DB.all('outbox')).length;
+  const m = await DB.get('meta', 'lastSync'); S.lastSync = m ? m.v : null;
+}
+
+async function save(t, rec, { silent } = {}) {
+  rec.actualizado_en = nowISO();
+  await DB.put(t, rec);
+  await DB.put('outbox', { k: t + ':' + rec.id, t, id: rec.id });
+  const i = S[t].findIndex(r => r.id === rec.id);
+  if (i >= 0) S[t][i] = rec; else S[t].push(rec);
+  S.pending = (await DB.all('outbox')).length;
+  if (!silent) { render(); queueSync(); }
+}
+
+async function savePhoto(dataUrl) {
+  const id = 'local:' + uid('F');
+  await DB.put('photos', { id, data: dataUrl });
+  S.photos[id] = dataUrl;
+  return id;
+}
+const photoSrc = v => !v ? '' : String(v).startsWith('local:') ? (S.photos[v] || '') : v;
+
+/* ---------------- sincronización ---------------- */
+let syncTimer = null;
+function queueSync(ms = 800) { clearTimeout(syncTimer); syncTimer = setTimeout(sync, ms); }
+
+async function api(method, body) {
+  if (method === 'GET') {
+    const r = await fetch(CFG.API + '?token=' + encodeURIComponent(CFG.TOKEN) + '&t=' + Date.now(), { cache: 'no-store' });
+    return r.json();
+  }
+  const r = await fetch(CFG.API, { method: 'POST', body: JSON.stringify(body) });
+  return r.json();
+}
+
+async function sync() {
+  if (S.syncing) return;
+  if (!CFG.API) { S.syncErr = 'Falta configurar la conexión con Google Sheets'; status(); return; }
+  if (!navigator.onLine) { status(); return; }
+  S.syncing = true; S.syncErr = ''; status();
+  try {
+    // 1) enviar pendientes
+    let guard = 0;
+    while (guard++ < 50) {
+      const out = await DB.all('outbox');
+      if (!out.length) break;
+      const batch = [], photos = {}; let size = 0;
+      for (const o of out) {
+        const r = await DB.get(o.t, o.id);
+        if (!r) { await DB.del('outbox', o.k); continue; }
+        for (const v of Object.values(r)) {
+          if (typeof v === 'string' && v.startsWith('local:') && !photos[v]) {
+            const p = await DB.get('photos', v); if (p) { photos[v] = p.data; size += p.data.length; }
+          }
+        }
+        batch.push({ t: o.t, r, k: o.k, ua: r.actualizado_en });
+        if (size > 3.5e6 || batch.length >= 25) break;
+      }
+      if (!batch.length) break;
+      const res = await api('POST', { token: CFG.TOKEN, user: S.me ? S.me.nombre : '', pin: S.pin || '', ops: batch.map(b => ({ t: b.t, r: b.r })), photos });
+      if (!res || !res.ok) throw new Error(res && res.error || 'Error del servidor');
+      for (const [l, url] of Object.entries(res.photoMap || {})) await swapPhoto(l, url);
+      for (const b of batch) {
+        const cur = await DB.get(b.t, b.r.id);
+        if (!cur || cur.actualizado_en === b.ua) await DB.del('outbox', b.k);
+      }
+      if (res.rejected && res.rejected.length) toast('No se guardaron ' + res.rejected.length + ' cambio(s): ' + res.rejected[0].why, true);
+    }
+    // 2) traer todo
+    const data = await api('GET');
+    if (!data || !data.ok) throw new Error(data && data.error || 'Error al descargar');
+    const pend = new Set((await DB.all('outbox')).map(o => o.k));
+    for (const t of TABLES) {
+      const server = data[t] || [];
+      const local = await DB.all(t);
+      const keep = local.filter(r => pend.has(t + ':' + r.id));
+      const ids = new Set(keep.map(r => r.id));
+      const rows = server.filter(r => !ids.has(r.id)).concat(keep);
+      await DB.replaceAll(t, rows);
+      S[t] = rows;
+    }
+    S.lastSync = nowISO(); await DB.put('meta', { k: 'lastSync', v: S.lastSync });
+    S.pending = (await DB.all('outbox')).length;
+    if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u) { S.me = u; ls.set('epp_me', { id: u.id }); } }
+  } catch (e) {
+    S.syncErr = 'No se pudo sincronizar (' + (e.message || e) + '). Se reintentará.';
+  }
+  S.syncing = false; render();
+}
+
+async function swapPhoto(localId, url) {
+  for (const t of TABLES) {
+    for (const r of S[t]) {
+      let changed = false;
+      for (const k in r) if (r[k] === localId) { r[k] = url; changed = true; }
+      if (changed) await DB.put(t, r);
+    }
+  }
+  await DB.del('photos', localId); delete S.photos[localId];
+}
+
+function status() {
+  const el = $('#sync'); if (!el) return;
+  const on = navigator.onLine;
+  const p = S.pending;
+  let txt;
+  if (S.syncing) txt = 'Sincronizando…';
+  else if (S.syncErr) txt = S.syncErr;
+  else if (!on) txt = 'Sin conexión · ' + (p ? p + ' cambio(s) se enviarán al tener señal' : 'todo guardado en el teléfono');
+  else txt = 'Sincronizado' + (S.lastSync ? ' ' + fmtD(S.lastSync.slice(0, 10)) + ' ' + hm(new Date(S.lastSync)) : '') + (p ? ' · ' + p + ' pendiente(s)' : '');
+  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${live('Inspecciones').length} inspecciones registradas <button class="lnk" id="btnSync">Sincronizar</button>`;
+  $('#btnSync').onclick = () => sync();
+}
+
+/* ---------------- login ---------------- */
+function renderLogin() {
+  const users = live('Usuarios').filter(u => u.activo !== 'No').sort((a, b) => a.rol === b.rol ? a.nombre.localeCompare(b.nombre) : a.rol === 'coordinador' ? -1 : 1);
+  $('#nav').innerHTML = '';
+  $('#who').innerHTML = '';
+  $('#main').innerHTML = `<section class="view login">
+    <h2>¿Quién realiza la inspección?</h2>
+    ${users.length ? `<p class="mut">Elige tu nombre. Esta app funciona sin señal; tus registros se suben solos cuando haya internet.</p>
+    <div class="ulist">${users.map(u => `<button class="ubtn" data-id="${esc(u.id)}"><b>${esc(u.nombre)}</b><span>${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}</span></button>`).join('')}</div>
+    <div id="pinBox" class="hide"><label class="f">PIN del coordinador<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><div class="row"><button class="btn pri" id="pinOk">Entrar</button><button class="btn" id="pinCancel">Cancelar</button></div><p id="pinErr" class="err"></p></div>`
+      : `<p class="mut">Para el primer uso conéctate a internet: la app descargará la lista de supervisores.</p><button class="btn pri" id="retry">Reintentar</button>`}
+  </section>`;
+  let sel = null;
+  $$('.ubtn').forEach(b => b.onclick = () => {
+    sel = users.find(u => u.id === b.dataset.id);
+    if (sel.rol === 'coordinador') { $('#pinBox').classList.remove('hide'); $('#pin').focus(); }
+    else login(sel, null);
+  });
+  const ok = async () => {
+    const h = await sha256($('#pin').value.trim());
+    if (h === sel.pin_hash) login(sel, $('#pin').value.trim()); else $('#pinErr').textContent = 'PIN incorrecto';
+  };
+  if ($('#pinOk')) { $('#pinOk').onclick = ok; $('#pin').onkeydown = e => { if (e.key === 'Enter') ok(); }; $('#pinCancel').onclick = () => $('#pinBox').classList.add('hide'); }
+  if ($('#retry')) $('#retry').onclick = () => sync();
+}
+function login(u, pin) { S.me = u; S.pin = pin; ls.set('epp_me', { id: u.id, pin }); location.hash = '#nueva'; render(); queueSync(100); }
+function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
+
+/* ---------------- router / shell ---------------- */
+function navItems() {
+  const n = [['nueva', 'Nueva inspección'], ['hallazgos', 'Hallazgos'], ['historial', 'Historial']];
+  if (isCoord()) n.push(['reportes', 'Reportes'], ['usuarios', 'Usuarios']);
+  return n;
+}
+function render() {
+  status();
+  if (!S.me) return renderLogin();
+  const v = (location.hash || '#nueva').slice(1).split('/')[0];
+  S.view = navItems().some(n => n[0] === v) ? v : 'nueva';
+  const open = hallStats().vencidos + hallStats().pend;
+  $('#nav').innerHTML = navItems().map(([k, t]) => `<a href="#${k}" class="${S.view === k ? 'on' : ''}">${t}${k === 'hallazgos' && open ? `<span class="ct">${open}</span>` : ''}</a>`).join('');
+  $('#who').innerHTML = `${esc(S.me.nombre)} · ${isCoord() ? 'Coordinador' : 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
+  $('#logout').onclick = logout;
+  document.body.dataset.view = S.view;
+  ({ nueva: renderForm, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view]();
+}
+window.addEventListener('hashchange', () => { if (S.view === 'nueva' && formDirty()) saveDraft(); render(); });
+window.addEventListener('online', () => { status(); queueSync(200); });
+window.addEventListener('offline', status);
+
+/* ---------------- formulario ---------------- */
+let F = null;
+function blankForm() {
+  const d = new Date();
+  return { id: null, fecha: ymd(d), hora: hm(d), trabajador: '', empresa: '', puesto: '', planta: ls.get('epp_planta', 'Solem 1'), rate: {}, obs: {}, foto: {}, tiempo: '', observaciones: '', notificado: '' };
+}
+const formDirty = () => F && (Object.keys(F.rate).length || F.trabajador || F.empresa);
+function saveDraft() { if (F && !F.id) ls.set('epp_draft', F); }
+
+function suggestions(field) {
+  return [...new Set(live('Inspecciones').map(r => (r[field] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+function renderForm() {
+  if (!F) F = ls.get('epp_draft', null) || blankForm();
+  const editing = !!F.id;
+  $('#main').innerHTML = `<section class="view form">
+    ${editing ? `<div class="banner">Editando la inspección <b>${esc(F.folio)}</b> <button class="lnk" id="cancelEdit">Cancelar edición</button></div>` : ''}
+    <div class="grid">
+      <label class="f">Fecha<input type="date" id="fFecha" value="${esc(F.fecha)}"></label>
+      <label class="f">Hora<input type="time" id="fHora" value="${esc(F.hora)}"></label>
+      <label class="f">Nombre del trabajador<input id="fTrab" list="dlTrab" value="${esc(F.trabajador)}" autocomplete="off"></label>
+      <label class="f">Empresa<input id="fEmp" list="dlEmp" value="${esc(F.empresa)}" autocomplete="off"></label>
+      <label class="f">Puesto de trabajo<input id="fPuesto" list="dlPuesto" value="${esc(F.puesto)}" autocomplete="off"></label>
+      <label class="f">Planta<select id="fPlanta">${PLANTAS.map(p => `<option ${p === F.planta ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f full">Supervisor que realiza la inspección<input value="${esc(editing ? F.supervisor : S.me.nombre)}" readonly></label>
+    </div>
+    <datalist id="dlTrab">${suggestions('trabajador').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
+    <datalist id="dlEmp">${suggestions('empresa').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
+    <datalist id="dlPuesto">${suggestions('puesto').map(v => `<option value="${esc(v)}">`).join('')}</datalist>
+    <p class="legend"><b>B</b> = Bueno · <b>R</b> = Regular · <b>M</b> = Malo · <b>N/A</b> = No aplica. Todo equipo en R o M requiere describir el daño en observaciones; cada equipo en <b>M</b> pide foto y genera un hallazgo con seguimiento.</p>
+    ${SECS.map((s, si) => `<div class="sec">
+      <div class="sechd"><h2>${s.t}</h2><div class="row"><button class="btn sm" data-all="${s.k}" data-r="B">Todo B</button><button class="btn sm" data-all="${s.k}" data-r="N/A">No aplica</button></div></div>
+      ${s.items.map(([k, n]) => itemRow(k, n, ITEMS.findIndex(x => x[0] === k) + 1)).join('')}
+    </div>`).join('')}
+    <div id="tiempoBox" class="sec ${anyM() ? '' : 'hide'}">
+      <h3>Tiempo estimado de cierre de los hallazgos</h3>
+      <p class="mut sm">Se usa para la fecha compromiso de cada hallazgo de esta inspección.</p>
+      <div class="chips">${TIEMPOS.map(t => `<button class="chip ${String(F.tiempo) === String(t) ? 'on' : ''}" data-t="${t}">${t} día${t > 1 ? 's' : ''}</button>`).join('')}</div>
+    </div>
+    <div class="sec">
+      <label class="f">Observaciones generales<textarea id="fObsG" rows="2">${esc(F.observaciones)}</textarea></label>
+      <div class="f" style="margin-top:12px">Trabajador notificado<div class="chips">${['Sí', 'No'].map(v => `<button class="chip ${F.notificado === v ? 'on' : ''}" data-n="${v}">${v}</button>`).join('')}</div></div>
+    </div>
+  </section>
+  <div class="bar"><div class="wrap barin"><span id="summary"></span><div class="row"><button class="btn" id="btnClear">Limpiar</button><button class="btn pri" id="btnSave">Guardar inspección</button></div></div></div>`;
+  bindForm();
+  summary();
+}
+
+function itemRow(k, n, i) {
+  const r = F.rate[k] || '';
+  const need = r === 'R' || r === 'M';
+  const foto = F.foto[k];
+  return `<div class="item" id="it_${k}">
+    <div class="ihd"><span class="iname"><span class="num">${i}</span>${esc(n)}</span>
+      <div class="rates">${RATES.map(x => `<button class="rt ${r === x ? 'on r' + x.replace('/', '') : ''}" data-k="${k}" data-v="${x}" aria-pressed="${r === x}">${x}</button>`).join('')}</div></div>
+    <input class="obs ${need && !(F.obs[k] || '').trim() ? 'req' : ''}" data-obs="${k}" value="${esc(F.obs[k] || '')}" placeholder="${need ? 'Describe el daño o deterioro (obligatorio)' : 'Observaciones'}">
+    ${r === 'M' ? `<div class="fotorow">${foto ? `<img src="${esc(photoSrc(foto))}" alt="Foto de evidencia"><button class="btn sm" data-foto="${k}">Cambiar foto</button>` : `<button class="btn sm cam req" data-foto="${k}">📷 Tomar foto (obligatoria)</button>`}</div>` : ''}
+  </div>`;
+}
+const anyM = () => Object.values(F.rate).includes('M');
+
+function bindForm() {
+  const bind = (id, key) => { const el = $(id); el.oninput = () => { F[key] = el.value; saveDraft(); }; };
+  bind('#fFecha', 'fecha'); bind('#fHora', 'hora'); bind('#fTrab', 'trabajador'); bind('#fEmp', 'empresa'); bind('#fPuesto', 'puesto'); bind('#fObsG', 'observaciones');
+  $('#fPlanta').onchange = e => { F.planta = e.target.value; ls.set('epp_planta', F.planta); saveDraft(); };
+  $('#main').onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.k) { F.rate[b.dataset.k] = F.rate[b.dataset.k] === b.dataset.v ? undefined : b.dataset.v; if (!F.rate[b.dataset.k]) delete F.rate[b.dataset.k]; redrawItem(b.dataset.k); }
+    else if (b.dataset.all) { SECS.find(s => s.k === b.dataset.all).items.forEach(([k]) => { if (!F.rate[k] || b.dataset.r === 'N/A' || F.rate[k] === 'N/A') F.rate[k] = b.dataset.r; redrawItem(k); }); }
+    else if (b.dataset.t) { F.tiempo = b.dataset.t; $$('[data-t]').forEach(x => x.classList.toggle('on', x === b)); }
+    else if (b.dataset.n) { F.notificado = b.dataset.n; $$('[data-n]').forEach(x => x.classList.toggle('on', x === b)); }
+    else if (b.dataset.foto) { const k = b.dataset.foto; const url = await pickPhoto(); if (url) { F.foto[k] = await savePhoto(url); redrawItem(k); } }
+    else return;
+    saveDraft(); summary();
+  };
+  $('#main').oninput = e => { const k = e.target.dataset.obs; if (k) { F.obs[k] = e.target.value; e.target.classList.toggle('req', ['R', 'M'].includes(F.rate[k]) && !e.target.value.trim()); saveDraft(); } };
+  $('#btnSave').onclick = saveInspection;
+  $('#btnClear').onclick = () => confirmBox('¿Limpiar el formulario? Se perderá lo capturado.', 'Limpiar', () => { F = blankForm(); ls.del('epp_draft'); renderForm(); });
+  if ($('#cancelEdit')) $('#cancelEdit').onclick = () => { F = ls.get('epp_draft', null) || blankForm(); if (F.id) F = blankForm(); renderForm(); };
+}
+function redrawItem(k) {
+  const el = $('#it_' + k); const i = ITEMS.findIndex(x => x[0] === k) + 1;
+  const tmp = document.createElement('div'); tmp.innerHTML = itemRow(k, ITEM_NAME[k], i); el.replaceWith(tmp.firstElementChild);
+  $('#tiempoBox').classList.toggle('hide', !anyM());
+}
+function summary() {
+  const c = { B: 0, R: 0, M: 0, 'N/A': 0 }; Object.values(F.rate).forEach(v => c[v]++);
+  const sin = ITEMS.length - Object.keys(F.rate).length;
+  $('#summary').innerHTML = `${c.B} B · ${c.R} R · ${c.M} M · ${c['N/A']} N/A · ${sin} sin calificar → <b>${c.M} hallazgo(s)</b>`;
+}
+
+function pickPhoto() {
+  return new Promise(res => {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
+    inp.onchange = async () => { const f = inp.files[0]; if (!f) return res(null); res(await compress(f)); };
+    inp.click();
+  });
+}
+function compress(file, max = 1280, q = 0.72) {
+  return new Promise(res => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', q));
+    };
+    img.onerror = () => res(null);
+    img.src = url;
+  });
+}
+
+async function saveInspection() {
+  const errs = [];
+  if (!F.fecha) errs.push(['#fFecha', 'Falta la fecha']);
+  if (!F.trabajador.trim()) errs.push(['#fTrab', 'Falta el nombre del trabajador']);
+  if (!F.empresa.trim()) errs.push(['#fEmp', 'Falta la empresa']);
+  if (!F.puesto.trim()) errs.push(['#fPuesto', 'Falta el puesto de trabajo']);
+  for (const [k, n] of ITEMS) {
+    const r = F.rate[k];
+    if (!r) { errs.push(['#it_' + k, 'Califica: ' + n]); continue; }
+    if ((r === 'R' || r === 'M') && !(F.obs[k] || '').trim()) errs.push(['#it_' + k, 'Describe el daño de: ' + n]);
+    if (r === 'M' && !F.foto[k]) errs.push(['#it_' + k, 'Toma la foto de: ' + n]);
+  }
+  if (anyM() && !F.tiempo) errs.push(['#tiempoBox', 'Elige el tiempo estimado de cierre']);
+  if (!F.notificado) errs.push(['[data-n]', 'Indica si el trabajador fue notificado']);
+  $$('.bad').forEach(x => x.classList.remove('bad'));
+  if (errs.length) {
+    errs.forEach(([s]) => { const el = $(s); if (el) (el.closest('.item,.sec,label') || el).classList.add('bad'); });
+    const first = $(errs[0][0]); if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    toast(errs[0][1] + (errs.length > 1 ? ` (y ${errs.length - 1} más)` : ''), true);
+    return;
+  }
+  const editing = !!F.id;
+  const prev = editing ? S.Inspecciones.find(r => r.id === F.id) : null;
+  const rec = prev ? { ...prev } : { id: uid('I'), folio: folio('INS'), supervisor: S.me.nombre, creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
+  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: F.trabajador.trim(), empresa: F.empresa.trim(), puesto: F.puesto.trim(), tiempo_cierre: anyM() ? String(F.tiempo) : '', observaciones: F.observaciones.trim(), notificado: F.notificado });
+  ITEMS.forEach(([k]) => { rec[k] = F.rate[k]; rec[k + '_obs'] = (F.obs[k] || '').trim(); rec[k + '_foto'] = F.rate[k] === 'M' ? (F.foto[k] || '') : ''; });
+  await save('Inspecciones', rec, { silent: true });
+  let nh = 0;
+  const existing = live('Hallazgos').filter(h => h.inspeccion_id === rec.id);
+  for (const [k, n] of ITEMS) {
+    if (rec[k] !== 'M' || existing.some(h => h.equipo === n)) continue;
+    await save('Hallazgos', {
+      id: uid('H'), folio: folio('HAL'), inspeccion_id: rec.id, inspeccion_folio: rec.folio, fecha_deteccion: rec.fecha, planta: rec.planta,
+      supervisor: rec.supervisor, trabajador: rec.trabajador, empresa: rec.empresa, equipo: n, estado: 'M', descripcion: rec[k + '_obs'],
+      foto: rec[k + '_foto'], accion: 'Reemplazo', responsable: rec.supervisor, fecha_compromiso: addDays(rec.fecha, Number(F.tiempo || 7)),
+      estatus: 'Abierto', fecha_cierre: '', nota_cierre: '', foto_cierre: '', verifico: '', fecha_verificacion: '', comentario_verificacion: '', creado_en: nowISO(), eliminado: ''
+    }, { silent: true });
+    nh++;
+  }
+  ls.del('epp_draft');
+  F = blankForm();
+  toast(`Inspección ${rec.folio} ${editing ? 'actualizada' : 'guardada'}${nh ? ' · ' + nh + ' hallazgo(s) creado(s)' : ''}${navigator.onLine ? '' : ' · se enviará al tener señal'}`);
+  window.scrollTo(0, 0);
+  render(); queueSync(300);
+}
+
+/* ---------------- hallazgos ---------------- */
+const isVencido = h => (h.estatus === 'Abierto' || h.estatus === 'En proceso') && h.fecha_compromiso && h.fecha_compromiso < today();
+function hallStats(list = live('Hallazgos')) {
+  const s = { pend: 0, vencidos: 0, verif: 0, cerr: 0 };
+  list.forEach(h => { if (h.estatus === 'Cerrado') s.cerr++; else if (h.estatus === 'Por verificar') s.verif++; else if (isVencido(h)) s.vencidos++; else s.pend++; });
+  return s;
+}
+const H_FILTERS = [['pend', 'Pendientes'], ['venc', 'Vencidos'], ['verif', 'Por verificar'], ['cerr', 'Cerrados'], ['todos', 'Todos']];
+function hMatch(h, f) {
+  if (f === 'todos') return true;
+  if (f === 'cerr') return h.estatus === 'Cerrado';
+  if (f === 'verif') return h.estatus === 'Por verificar';
+  if (f === 'venc') return isVencido(h);
+  return (h.estatus === 'Abierto' || h.estatus === 'En proceso') && !isVencido(h);
+}
+function statusPill(h) {
+  const v = isVencido(h);
+  const cls = h.estatus === 'Cerrado' ? 'pB' : h.estatus === 'Por verificar' ? 'pV' : v ? 'pM' : h.estatus === 'En proceso' ? 'pR' : 'pA';
+  return `<span class="pill ${cls}">${v ? 'Vencido · ' : ''}${esc(h.estatus)}</span>`;
+}
+function renderHallazgos() {
+  const st = hallStats();
+  const cnt = { pend: st.pend, venc: st.vencidos, verif: st.verif, cerr: st.cerr, todos: live('Hallazgos').length };
+  const q = (S.hQuery || '').toLowerCase();
+  const list = live('Hallazgos').filter(h => hMatch(h, S.hFilter))
+    .filter(h => !q || [h.equipo, h.trabajador, h.folio, h.inspeccion_folio, h.empresa, h.supervisor, h.descripcion].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => S.hFilter === 'cerr' ? String(b.fecha_verificacion).localeCompare(a.fecha_verificacion) : String(a.fecha_compromiso).localeCompare(b.fecha_compromiso));
+  $('#main').innerHTML = `<section class="view wide">
+    <div class="chips filt">${H_FILTERS.map(([k, t]) => `<button class="chip ${S.hFilter === k ? 'on' : ''} ${k === 'venc' && cnt.venc ? 'alert' : ''}" data-f="${k}">${t} <span class="n">${cnt[k]}</span></button>`).join('')}</div>
+    <input class="search" id="hq" placeholder="Buscar por equipo, trabajador, folio…" value="${esc(S.hQuery || '')}">
+    ${list.length ? `<div class="cards">${list.map(h => `<button class="hcard" data-h="${esc(h.id)}">
+        ${h.foto ? `<img src="${esc(photoSrc(h.foto))}" alt="" loading="lazy">` : '<div class="noimg">Sin foto</div>'}
+        <div class="hc"><div class="hrow"><b>${esc(h.equipo)}</b>${statusPill(h)}</div>
+        <div class="mut sm">${esc(h.folio)} · ${esc(h.trabajador)} · ${esc(h.planta)}</div>
+        <div class="sm ${isVencido(h) ? 'red' : ''}">Compromiso: ${fmtD(h.fecha_compromiso)}${isVencido(h) ? ` (${daysBetween(h.fecha_compromiso, today())} día(s) de retraso)` : ''}</div>
+        <div class="sm clamp">${esc(h.descripcion)}</div></div></button>`).join('')}</div>`
+      : `<p class="empty">No hay hallazgos en esta lista.</p>`}
+  </section>`;
+  $$('[data-f]').forEach(b => b.onclick = () => { S.hFilter = b.dataset.f; renderHallazgos(); });
+  $('#hq').oninput = e => { S.hQuery = e.target.value; const p = e.target.selectionStart; renderHallazgos(); const n = $('#hq'); n.focus(); n.setSelectionRange(p, p); };
+  $$('[data-h]').forEach(b => b.onclick = () => openHallazgo(b.dataset.h));
+}
+
+function openHallazgo(id) {
+  const h = S.Hallazgos.find(x => x.id === id); if (!h) return;
+  const seg = live('Seguimiento').filter(s => s.hallazgo_id === id).sort((a, b) => String(a.creado_en).localeCompare(b.creado_en));
+  const open = h.estatus === 'Abierto' || h.estatus === 'En proceso';
+  const coord = isCoord();
+  modal(`<div class="mhd"><div><h2>${esc(h.equipo)}</h2><div class="mut sm">${esc(h.folio)} · Inspección ${esc(h.inspeccion_folio)}</div></div>${statusPill(h)}</div>
+    <dl class="kv">
+      <dt>Trabajador</dt><dd>${esc(h.trabajador)} · ${esc(h.empresa)}</dd>
+      <dt>Planta</dt><dd>${esc(h.planta)}</dd>
+      <dt>Detectado</dt><dd>${fmtD(h.fecha_deteccion)} por ${esc(h.supervisor)}</dd>
+      <dt>Descripción</dt><dd>${esc(h.descripcion)}</dd>
+      <dt>Acción</dt><dd>${esc(h.accion)}</dd>
+      <dt>Responsable</dt><dd>${esc(h.responsable)}</dd>
+      <dt>Fecha compromiso</dt><dd class="${isVencido(h) ? 'red' : ''}">${fmtD(h.fecha_compromiso)}</dd>
+      ${h.fecha_cierre ? `<dt>Atendido</dt><dd>${fmtD(h.fecha_cierre)} — ${esc(h.nota_cierre)}</dd>` : ''}
+      ${h.verifico ? `<dt>Verificó</dt><dd>${esc(h.verifico)} · ${fmtD(h.fecha_verificacion)}${h.comentario_verificacion ? ' — ' + esc(h.comentario_verificacion) : ''}</dd>` : ''}
+    </dl>
+    <div class="pics">${h.foto ? `<figure><img src="${esc(photoSrc(h.foto))}" alt="Evidencia del daño"><figcaption>Evidencia</figcaption></figure>` : ''}${h.foto_cierre ? `<figure><img src="${esc(photoSrc(h.foto_cierre))}" alt="Evidencia de cierre"><figcaption>Cierre</figcaption></figure>` : ''}</div>
+    <h3>Seguimiento</h3>
+    ${seg.length ? `<ol class="tl">${seg.map(s => `<li><b>${fmtD(s.fecha)}</b> · ${esc(s.registro)} · <i>${esc(s.estatus)}</i><br>${esc(s.avance)}${s.foto ? `<br><img src="${esc(photoSrc(s.foto))}" alt="">` : ''}</li>`).join('')}</ol>` : '<p class="mut sm">Sin avances registrados.</p>'}
+    <div class="acts">
+      ${open ? `<button class="btn" data-a="avance">Registrar avance</button><button class="btn pri" data-a="atender">Marcar como atendido</button>` : ''}
+      ${coord && h.estatus === 'Por verificar' ? `<button class="btn ok" data-a="cerrar">Cerrar hallazgo</button><button class="btn" data-a="regresar">Regresar a pendiente</button>` : ''}
+      ${coord && h.estatus === 'Cerrado' ? `<button class="btn" data-a="regresar">Reabrir</button>` : ''}
+      ${coord ? `<button class="btn" data-a="editar">Editar</button><button class="btn danger" data-a="eliminar">Eliminar</button>` : ''}
+      <button class="btn" data-a="x">Cerrar ventana</button>
+    </div>`);
+  $('#modal').onclick = e => {
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    ({ x: closeModal, avance: () => hAvance(h), atender: () => hAtender(h), cerrar: () => hCerrar(h), regresar: () => hRegresar(h), editar: () => hEditar(h), eliminar: () => hEliminar(h) })[a.dataset.a]();
+  };
+}
+async function addSeg(h, avance, estatus, foto) {
+  await save('Seguimiento', { id: uid('S'), hallazgo_id: h.id, fecha: today(), registro: S.me.nombre, avance, estatus, foto: foto || '', creado_en: nowISO(), eliminado: '' }, { silent: true });
+}
+function formModal(title, fields, onOk, okLabel = 'Guardar') {
+  const fotos = {};
+  modal(`<h2>${title}</h2>${fields.map(f => f.type === 'foto'
+    ? `<div class="f">${f.label}<div class="fotorow" id="fr_${f.k}"><button class="btn sm cam ${f.req ? 'req' : ''}" data-ph="${f.k}">📷 Tomar foto${f.req ? ' (obligatoria)' : ''}</button></div></div>`
+    : f.type === 'textarea' ? `<label class="f">${f.label}<textarea id="m_${f.k}" rows="3">${esc(f.v || '')}</textarea></label>`
+      : `<label class="f">${f.label}<input id="m_${f.k}" type="${f.type || 'text'}" value="${esc(f.v || '')}"></label>`).join('')}
+    <p class="err" id="mErr"></p><div class="acts"><button class="btn pri" id="mOk">${okLabel}</button><button class="btn" id="mCancel">Cancelar</button></div>`);
+  $('#modal').onclick = async e => {
+    const p = e.target.closest('[data-ph]');
+    if (p) { const url = await pickPhoto(); if (url) { fotos[p.dataset.ph] = await savePhoto(url); $('#fr_' + p.dataset.ph).innerHTML = `<img src="${url}" alt=""><button class="btn sm" data-ph="${p.dataset.ph}">Cambiar foto</button>`; } }
+  };
+  $('#mCancel').onclick = closeModal;
+  $('#mOk').onclick = async () => {
+    const v = {};
+    for (const f of fields) {
+      v[f.k] = f.type === 'foto' ? fotos[f.k] || '' : $('#m_' + f.k).value.trim();
+      if (f.req && !v[f.k]) { $('#mErr').textContent = 'Falta: ' + f.label; return; }
+    }
+    await onOk(v); closeModal(); render(); queueSync(300);
+  };
+}
+function hAvance(h) {
+  formModal('Registrar avance', [{ k: 'avance', label: 'Avance o acción realizada', type: 'textarea', req: true }, { k: 'foto', label: 'Foto (opcional)', type: 'foto' }], async v => {
+    await addSeg(h, v.avance, 'En proceso', v.foto);
+    await save('Hallazgos', { ...h, estatus: 'En proceso' }, { silent: true });
+    toast('Avance registrado');
+  });
+}
+function hAtender(h) {
+  formModal('Marcar como atendido', [{ k: 'fecha', label: 'Fecha en que se atendió', type: 'date', v: today(), req: true }, { k: 'nota', label: 'Qué se hizo (nota de cierre)', type: 'textarea', req: true }, { k: 'foto', label: 'Foto de cierre', type: 'foto', req: true }], async v => {
+    await save('Hallazgos', { ...h, estatus: 'Por verificar', fecha_cierre: v.fecha, nota_cierre: v.nota, foto_cierre: v.foto }, { silent: true });
+    await addSeg(h, 'Atendido: ' + v.nota, 'Por verificar', v.foto);
+    toast('Hallazgo enviado a "Por verificar"');
+  }, 'Enviar a verificación');
+}
+function hCerrar(h) {
+  formModal('Cerrar hallazgo', [{ k: 'com', label: 'Comentario de verificación (opcional)', type: 'textarea' }], async v => {
+    await save('Hallazgos', { ...h, estatus: 'Cerrado', verifico: S.me.nombre, fecha_verificacion: today(), comentario_verificacion: v.com }, { silent: true });
+    await addSeg(h, 'Cierre verificado' + (v.com ? ': ' + v.com : ''), 'Cerrado');
+    toast('Hallazgo cerrado');
+  }, 'Cerrar definitivamente');
+}
+function hRegresar(h) {
+  formModal(h.estatus === 'Cerrado' ? 'Reabrir hallazgo' : 'Regresar a pendiente', [{ k: 'com', label: 'Motivo', type: 'textarea', req: true }, { k: 'fc', label: 'Nueva fecha compromiso', type: 'date', v: addDays(today(), 3), req: true }], async v => {
+    await save('Hallazgos', { ...h, estatus: 'En proceso', fecha_compromiso: v.fc, verifico: '', fecha_verificacion: '', comentario_verificacion: v.com }, { silent: true });
+    await addSeg(h, 'Regresado por el coordinador: ' + v.com, 'En proceso');
+    toast('Hallazgo regresado a pendientes');
+  });
+}
+function hEditar(h) {
+  formModal('Editar hallazgo', [{ k: 'descripcion', label: 'Descripción del daño', type: 'textarea', v: h.descripcion, req: true }, { k: 'accion', label: 'Acción', v: h.accion }, { k: 'responsable', label: 'Responsable', v: h.responsable }, { k: 'fecha_compromiso', label: 'Fecha compromiso', type: 'date', v: h.fecha_compromiso, req: true }], async v => {
+    await save('Hallazgos', { ...h, ...v }, { silent: true }); toast('Hallazgo actualizado');
+  });
+}
+function hEliminar(h) {
+  confirmBox(`¿Eliminar el hallazgo ${h.folio}? Esta acción no se puede deshacer desde la app.`, 'Eliminar', async () => {
+    await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true }); closeModal(); render(); queueSync(300); toast('Hallazgo eliminado');
+  });
+}
+
+/* ---------------- historial ---------------- */
+function counts(r) { const c = { B: 0, R: 0, M: 0, 'N/A': 0 }; ITEMS.forEach(([k]) => { if (c[r[k]] != null) c[r[k]]++; }); return c; }
+function renderHistorial() {
+  const q = (S.iQuery || '').toLowerCase();
+  const list = live('Inspecciones').filter(r => !q || [r.folio, r.trabajador, r.empresa, r.puesto, r.supervisor, r.planta, r.fecha].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
+  $('#main').innerHTML = `<section class="view wide">
+    <input class="search" id="iq" placeholder="Buscar por trabajador, empresa, supervisor, folio, fecha…" value="${esc(S.iQuery || '')}">
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th></tr></thead><tbody>
+      ${list.map(r => { const c = counts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-i="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.trabajador)}</td><td>${esc(r.empresa)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
+        <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td></tr>`; }).join('')}
+    </tbody></table></div>` : `<p class="empty">Aún no hay inspecciones registradas.</p>`}
+  </section>`;
+  $('#iq').oninput = e => { S.iQuery = e.target.value; const p = e.target.selectionStart; renderHistorial(); const n = $('#iq'); n.focus(); n.setSelectionRange(p, p); };
+  $$('[data-i]').forEach(tr => { tr.onclick = () => openInspeccion(tr.dataset.i); tr.onkeydown = e => { if (e.key === 'Enter') openInspeccion(tr.dataset.i); }; });
+}
+function openInspeccion(id) {
+  const r = S.Inspecciones.find(x => x.id === id); if (!r) return;
+  const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
+  modal(`<div class="mhd"><div><h2>Inspección ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
+    <dl class="kv"><dt>Trabajador</dt><dd>${esc(r.trabajador)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Puesto</dt><dd>${esc(r.puesto)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(r.tiempo_cierre)} día(s)</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${SECS.map(s => `<h3>${s.t}</h3><ul class="ilist">${s.items.map(([k, n]) => `<li><span class="mini r${String(r[k]).replace('/', '')}">${esc(r[k] || '—')}</span><span>${esc(n)}${r[k + '_obs'] ? `<br><i class="mut">${esc(r[k + '_obs'])}</i>` : ''}${r[k + '_foto'] ? `<br><img src="${esc(photoSrc(r[k + '_foto']))}" alt="">` : ''}</span></li>`).join('')}</ul>`).join('')}
+    ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
+    <div class="acts">${isCoord() ? `<button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>` : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
+  $('#modal').onclick = e => {
+    const oh = e.target.closest('[data-oh]'); if (oh) return openHallazgo(oh.dataset.oh);
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    if (a.dataset.a === 'x') closeModal();
+    if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, tiempo: r.tiempo_cierre, observaciones: r.observaciones, notificado: r.notificado }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#nueva'; render(); }
+    if (a.dataset.a === 'del') confirmBox(`¿Eliminar la inspección ${r.folio}${hs.length ? ' y sus ' + hs.length + ' hallazgo(s)' : ''}?`, 'Eliminar', async () => {
+      await save('Inspecciones', { ...r, eliminado: 'TRUE' }, { silent: true });
+      for (const h of hs) await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true });
+      closeModal(); render(); queueSync(300); toast('Inspección eliminada');
+    });
+  };
+}
+
+/* ---------------- reportes (coordinador) ---------------- */
+function renderReportes() {
+  const R = S.rep || (S.rep = { desde: today().slice(0, 8) + '01', hasta: today(), planta: '', sup: '' });
+  const sups = [...new Set(live('Inspecciones').map(r => r.supervisor).filter(Boolean))].sort();
+  const ins = live('Inspecciones').filter(r => r.fecha >= R.desde && r.fecha <= R.hasta && (!R.planta || r.planta === R.planta) && (!R.sup || r.supervisor === R.sup));
+  const hs = live('Hallazgos').filter(h => h.fecha_deteccion >= R.desde && h.fecha_deteccion <= R.hasta && (!R.planta || h.planta === R.planta) && (!R.sup || h.supervisor === R.sup));
+  const st = hallStats(hs);
+  const tot = { B: 0, R: 0, M: 0, 'N/A': 0 }; ins.forEach(r => { const c = counts(r); for (const k in c) tot[k] += c[k]; });
+  const cal = tot.B + tot.R + tot.M; const pct = cal ? Math.round(tot.B * 100 / cal) : 0;
+  const closed = hs.filter(h => h.estatus === 'Cerrado' && h.fecha_verificacion);
+  const avg = closed.length ? (closed.reduce((a, h) => a + daysBetween(h.fecha_deteccion, h.fecha_verificacion), 0) / closed.length).toFixed(1) : '—';
+  const byItem = ITEMS.map(([k, n]) => { const c = { B: 0, R: 0, M: 0, 'N/A': 0 }; ins.forEach(r => { if (c[r[k]] != null) c[r[k]]++; }); const t = c.B + c.R + c.M; return { n, c, p: t ? Math.round(c.B * 100 / t) : null }; });
+  const bySup = sups.filter(s => !R.sup || s === R.sup).map(s => { const hh = hs.filter(h => h.supervisor === s); const x = hallStats(hh); return { s, i: ins.filter(r => r.supervisor === s).length, h: hh.length, ab: x.pend + x.vencidos, v: x.vencidos }; }).filter(x => x.i || x.h);
+  S.repData = { ins, hs };
+  $('#main').innerHTML = `<section class="view wide rep">
+    <div class="repf no-print">
+      <label class="f">Desde<input type="date" id="rD" value="${R.desde}"></label>
+      <label class="f">Hasta<input type="date" id="rH" value="${R.hasta}"></label>
+      <label class="f">Planta<select id="rP"><option value="">Todas</option>${PLANTAS.map(p => `<option ${R.planta === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f">Supervisor<select id="rS"><option value="">Todos</option>${sups.map(s => `<option ${R.sup === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+    </div>
+    <div class="row no-print"><button class="btn pri" id="xI">Descargar inspecciones (Excel)</button><button class="btn pri" id="xH">Descargar hallazgos (Excel)</button><button class="btn" id="xP">Imprimir / guardar PDF</button></div>
+    <h2 class="ptitle">Reporte de inspecciones de EPP · ${fmtD(R.desde)} a ${fmtD(R.hasta)}${R.planta ? ' · ' + esc(R.planta) : ''}${R.sup ? ' · ' + esc(R.sup) : ''}</h2>
+    <div class="kpis">
+      <div class="kpi"><b>${ins.length}</b><span>Inspecciones</span></div>
+      <div class="kpi"><b>${new Set(ins.map(r => r.trabajador.toLowerCase())).size}</b><span>Trabajadores inspeccionados</span></div>
+      <div class="kpi"><b>${pct}%</b><span>Equipos en buen estado</span></div>
+      <div class="kpi"><b>${hs.length}</b><span>Hallazgos generados</span></div>
+      <div class="kpi"><b>${st.pend}</b><span>Pendientes</span></div>
+      <div class="kpi red"><b>${st.vencidos}</b><span>Vencidos</span></div>
+      <div class="kpi"><b>${st.verif}</b><span>Por verificar</span></div>
+      <div class="kpi ok"><b>${st.cerr}</b><span>Cerrados</span></div>
+      <div class="kpi"><b>${avg}</b><span>Días promedio de cierre</span></div>
+    </div>
+    <h3>Resultado por equipo</h3>
+    <div class="tbl scroll"><table><thead><tr><th>Equipo</th><th>B</th><th>R</th><th>M</th><th>N/A</th><th>% bueno</th></tr></thead><tbody>
+    ${byItem.map(x => `<tr><td>${esc(x.n)}</td><td>${x.c.B}</td><td>${x.c.R}</td><td class="${x.c.M ? 'red' : ''}">${x.c.M}</td><td>${x.c['N/A']}</td><td><div class="barw"><div class="barf" style="width:${x.p ?? 0}%"></div><span>${x.p == null ? '—' : x.p + '%'}</span></div></td></tr>`).join('')}
+    </tbody></table></div>
+    <h3>Por supervisor</h3>
+    ${bySup.length ? `<div class="tbl scroll"><table><thead><tr><th>Supervisor</th><th>Inspecciones</th><th>Hallazgos</th><th>Abiertos</th><th>Vencidos</th></tr></thead><tbody>${bySup.map(x => `<tr><td>${esc(x.s)}</td><td>${x.i}</td><td>${x.h}</td><td>${x.ab}</td><td class="${x.v ? 'red' : ''}">${x.v}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">Sin datos en el periodo.</p>'}
+    <h3>Hallazgos abiertos del periodo</h3>
+    ${hs.filter(h => h.estatus !== 'Cerrado').length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Equipo</th><th>Trabajador</th><th>Planta</th><th>Compromiso</th><th>Estatus</th></tr></thead><tbody>${hs.filter(h => h.estatus !== 'Cerrado').sort((a, b) => a.fecha_compromiso.localeCompare(b.fecha_compromiso)).map(h => `<tr><td>${esc(h.folio)}</td><td>${esc(h.equipo)}</td><td>${esc(h.trabajador)}</td><td>${esc(h.planta)}</td><td class="${isVencido(h) ? 'red' : ''}">${fmtD(h.fecha_compromiso)}</td><td>${statusPill(h)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No hay hallazgos abiertos en el periodo.</p>'}
+  </section>`;
+  const upd = () => { S.rep = { desde: $('#rD').value, hasta: $('#rH').value, planta: $('#rP').value, sup: $('#rS').value }; renderReportes(); };
+  ['#rD', '#rH', '#rP', '#rS'].forEach(s => $(s).onchange = upd);
+  $('#xI').onclick = () => exportCSV('inspecciones');
+  $('#xH').onclick = () => exportCSV('hallazgos');
+  $('#xP').onclick = () => window.print();
+}
+function exportCSV(kind) {
+  const { ins, hs } = S.repData;
+  let head, rows;
+  if (kind === 'inspecciones') {
+    head = ['Folio', 'Fecha', 'Hora', 'Planta', 'Trabajador', 'Empresa', 'Puesto', 'Supervisor', ...ITEMS.flatMap(([, n]) => [n, 'Obs ' + n]), 'Tiempo de cierre (días)', 'Observaciones', 'Trabajador notificado'];
+    rows = ins.map(r => [r.folio, r.fecha, r.hora, r.planta, r.trabajador, r.empresa, r.puesto, r.supervisor, ...ITEMS.flatMap(([k]) => [r[k], r[k + '_obs']]), r.tiempo_cierre, r.observaciones, r.notificado]);
+  } else {
+    head = ['Folio', 'Folio inspección', 'Fecha detección', 'Planta', 'Supervisor', 'Trabajador', 'Empresa', 'Equipo', 'Descripción', 'Acción', 'Responsable', 'Fecha compromiso', 'Estatus', 'Vencido', 'Fecha atención', 'Nota de cierre', 'Verificó', 'Fecha verificación', 'Foto', 'Foto cierre'];
+    rows = hs.map(h => [h.folio, h.inspeccion_folio, h.fecha_deteccion, h.planta, h.supervisor, h.trabajador, h.empresa, h.equipo, h.descripcion, h.accion, h.responsable, h.fecha_compromiso, h.estatus, isVencido(h) ? 'Sí' : 'No', h.fecha_cierre, h.nota_cierre, h.verifico, h.fecha_verificacion, String(h.foto).startsWith('local:') ? '' : h.foto, String(h.foto_cierre).startsWith('local:') ? '' : h.foto_cierre]);
+  }
+  const csv = '﻿' + [head, ...rows].map(r => r.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `EPP_${kind}_${S.rep.desde}_a_${S.rep.hasta}.csv`; document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* ---------------- usuarios (coordinador) ---------------- */
+function renderUsuarios() {
+  const us = live('Usuarios').sort((a, b) => a.rol === b.rol ? a.nombre.localeCompare(b.nombre) : a.rol === 'coordinador' ? -1 : 1);
+  $('#main').innerHTML = `<section class="view">
+    <h2>Usuarios de la app</h2>
+    <p class="mut">Los supervisores entran eligiendo su nombre. El coordinador entra con PIN y es el único que puede cerrar hallazgos, editar o eliminar registros y ver reportes.</p>
+    <div class="adduser"><input id="uNew" placeholder="Nombre del nuevo supervisor"><button class="btn pri" id="uAdd">Agregar supervisor</button></div>
+    <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
+      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button>`}</div></li>`).join('')}</ul>
+  </section>`;
+  $('#uAdd').onclick = async () => {
+    const n = $('#uNew').value.trim(); if (!n) return;
+    if (us.some(u => u.nombre.toLowerCase() === n.toLowerCase())) return toast('Ese nombre ya existe', true);
+    await save('Usuarios', { id: uid('U'), nombre: n, rol: 'supervisor', activo: 'Sí', pin_hash: '', eliminado: '' }); toast('Supervisor agregado');
+  };
+  $$('[data-tog]').forEach(b => b.onclick = async () => { const u = S.Usuarios.find(x => x.id === b.dataset.tog); await save('Usuarios', { ...u, activo: u.activo === 'No' ? 'Sí' : 'No' }); });
+  if ($('[data-pin]')) $('[data-pin]').onclick = () => formModal('Cambiar mi PIN', [{ k: 'p1', label: 'Nuevo PIN (4 a 8 dígitos)', type: 'password', req: true }, { k: 'p2', label: 'Repite el PIN', type: 'password', req: true }], async v => {
+    if (v.p1 !== v.p2 || !/^\d{4,8}$/.test(v.p1)) { toast('El PIN no coincide o no tiene 4 a 8 dígitos', true); throw new Error('pin'); }
+    // se envía con el PIN anterior (S.pin) para que el servidor autorice; luego se actualiza la sesión
+    await save('Usuarios', { ...S.me, pin_hash: await sha256(v.p1) }, { silent: true });
+    await sync(); S.pin = v.p1; ls.set('epp_me', { id: S.me.id, pin: v.p1 }); toast('PIN actualizado');
+  });
+}
+
+/* ---------------- modal / toast ---------------- */
+function modal(html) { $('#modal').innerHTML = `<div class="mbox" role="dialog" aria-modal="true">${html}</div>`; $('#modalWrap').classList.remove('hide'); document.body.classList.add('noscroll'); $('#modal').scrollTop = 0; }
+function closeModal() { $('#modalWrap').classList.add('hide'); $('#modal').innerHTML = ''; document.body.classList.remove('noscroll'); }
+function confirmBox(msg, ok, fn) {
+  modal(`<p class="big">${esc(msg)}</p><div class="acts"><button class="btn danger" id="cOk">${esc(ok)}</button><button class="btn" id="cNo">Cancelar</button></div>`);
+  $('#cOk').onclick = async () => { closeModal(); await fn(); }; $('#cNo').onclick = closeModal;
+}
+let toastT;
+function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : ''); clearTimeout(toastT); toastT = setTimeout(() => t.className = 'toast', 4200); }
+
+/* ---------------- arranque ---------------- */
+(async function init() {
+  document.addEventListener('error', e => { if (e.target.tagName === 'IMG') { e.target.classList.add('broken'); e.target.title = 'La foto se verá cuando haya señal'; } }, true);
+  $('#modalWrap').onclick = e => { if (e.target.id === 'modalWrap') closeModal(); };
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modalWrap').classList.contains('hide')) closeModal(); });
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+  await DB.open();
+  await loadLocal();
+  const sess = ls.get('epp_me', null);
+  if (sess) { const u = S.Usuarios.find(x => x.id === sess.id); if (u) { S.me = u; S.pin = sess.pin || null; } }
+  render();
+  sync();
+  setInterval(() => { if (navigator.onLine) sync(); }, 120000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) queueSync(300); });
+})();
