@@ -1,6 +1,6 @@
 // Service worker: la app abre sin señal; las fotos ya vistas quedan guardadas; envía pendientes al recuperar internet.
 importScripts('config.js', 'sync-core.js');
-const VERSION = 'epp-solem-v7';
+const VERSION = 'epp-solem-v8';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg', 'sync-core.js'];
 
 self.addEventListener('install', e => {
@@ -26,7 +26,7 @@ self.addEventListener('fetch', e => {
   }
   // app: red primero (para recibir actualizaciones), caché si no hay señal
   if (url.origin === location.origin) {
-    e.respondWith(fetch(req).then(r => { if (r.ok) caches.open(VERSION).then(c => c.put(req, r.clone())); return r; })
+    e.respondWith(fetch(req, { cache: 'no-cache' }).then(r => { if (r.ok) caches.open(VERSION).then(c => c.put(req, r.clone())); return r; })
       .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
   }
 });
