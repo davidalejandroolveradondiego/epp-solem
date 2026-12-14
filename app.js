@@ -9,9 +9,22 @@ const SECS = [
 const ITEMS = SECS.flatMap(s => s.items);
 const ITEM_NAME = Object.fromEntries(ITEMS);
 const RATES = ['B', 'R', 'M', 'N/A'];
-const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios'];
+const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios', 'Mitigaciones'];
 const PLANTAS = ['Solem 1', 'Solem 2'];
 const TIEMPOS = [1, 3, 7, 15, 30];
+// Clasificación y plazos del procedimiento (6.4 y 6.5)
+const PRIOS = [['Alta', 'Inmediato'], ['Media', 'Máx. 10 días hábiles'], ['Baja', 'Máx. 30 días naturales'], ['Crítico', 'Riesgo significativo']];
+const PRIO_DESC = Object.fromEntries(PRIOS);
+const isPrio = v => !!PRIO_DESC[v];
+function addBusinessDays(s, n) { const [y, m, d] = s.split('-').map(Number); const dt = new Date(y, m - 1, d); while (n > 0) { dt.setDate(dt.getDate() + 1); const w = dt.getDay(); if (w !== 0 && w !== 6) n--; } return ymd(dt); }
+function plazo(fecha, p) { return p === 'Media' ? addBusinessDays(fecha, 10) : p === 'Baja' ? addDays(fecha, 30) : fecha; }
+function prioChips(key, cur, attr) {
+  return `<div class="dias prio ${isPrio(cur) ? '' : 'need'}"><span>Clasificación (6.5):</span>${PRIOS.map(([p, d]) => `<button class="chip sm pr-${p === 'Crítico' ? 'C' : p[0]} ${cur === p ? 'on' : ''}" data-${attr}="${key}" data-d="${p}">${p}<small>${d}</small></button>`).join('')}
+    ${cur === 'Crítico' ? '<p class="crit">Riesgo significativo: aplica controles de inmediato y, si no es posible trabajar en condiciones seguras, suspende la actividad. Después del guardado registra la <b>Mitigación de Riesgo Crítico</b> desde el hallazgo.</p>' : ''}</div>`;
+}
+// "Equipo: Media | Otro: 7 días" → { 'Equipo': 'Media', 'Otro': '7 días' }
+function parseTC(r) { const out = {}; String(r.tiempo_cierre || '').split(' | ').forEach(p => { const m = p.match(/^(.*): (Alta|Media|Baja|Crítico|\d+ días)$/); if (m) out[m[1]] = m[2]; }); return out; }
+const tcTxt = v => !v ? '' : isPrio(v) ? `Prioridad ${v} (${PRIO_DESC[v].toLowerCase()})` : `Cierre estimado: ${v}`;
 
 /* ---------------- utilidades ---------------- */
 const $ = s => document.querySelector(s);
@@ -38,7 +51,7 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('epp-solem', 2);
+      const r = indexedDB.open('epp-solem', 3);
       r.onupgradeneeded = () => {
         const d = r.result, mk = (n, k) => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: k }); };
         TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k');
@@ -63,7 +76,7 @@ const DB = {
 };
 
 /* ---------------- estado ---------------- */
-const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], photos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
+const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], photos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
 const live = t => S[t].filter(r => r.eliminado !== 'TRUE');
 const isCoord = () => S.me && S.me.rol === 'coordinador';
 
@@ -165,7 +178,7 @@ function status() {
   else if (S.syncErr) txt = S.syncErr;
   else if (!on) txt = 'Sin conexión · ' + (p ? p + ' cambio(s) se enviarán al tener señal' : 'todo guardado en el teléfono');
   else txt = 'Sincronizado' + (S.lastSync ? ' ' + fmtD(S.lastSync.slice(0, 10)) + ' ' + hm(new Date(S.lastSync)) : '') + (p ? ' · ' + p + ' pendiente(s)' : '');
-  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${S.mod === 'epp' ? live('Inspecciones').length + ' inspecciones de EPP' : S.mod === 'sitio' ? live('Sitios').length + ' inspecciones de sitio' : live('Inspecciones').length + ' EPP · ' + live('Sitios').length + ' sitios'} <button class="lnk" id="btnSync">Sincronizar</button>`;
+  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${S.mod === 'epp' ? live('Inspecciones').length + ' inspecciones de EPP' : S.mod === 'sitio' ? live('Sitios').length + ' inspecciones de sitio' : S.mod === 'obs' ? live('Hallazgos').length + ' observaciones HSE' : S.mod === 'mrc' ? live('Mitigaciones').length + ' mitigaciones' : live('Inspecciones').length + ' EPP · ' + live('Sitios').length + ' sitios · ' + live('Hallazgos').length + ' observaciones · ' + live('Mitigaciones').length + ' mitigaciones'} <button class="lnk" id="btnSync">Sincronizar</button>`;
   $('#btnSync').onclick = () => sync();
 }
 
@@ -200,40 +213,48 @@ function login(u, pin) { S.loginMsg = ''; S.me = u; S.pin = pin; ls.set('epp_me'
 function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
 
 /* ---------------- router / shell ---------------- */
-const MODS = { epp: 'Inspección de EPP', sitio: 'Inspección de sitio de trabajo' };
+const MODS = { epp: '🦺 Inspección de EPP', sitio: '🏗️ Inspección de sitio de trabajo', obs: '👁️ Observación HSE', mrc: '⛔ Mitigación de riesgos críticos', firmas: '✍️ Firmas del Responsable de planta' };
 function navItems(mod = S.mod) {
   if (!MODS[mod]) return [];
-  const n = [[mod === 'epp' ? 'nueva' : 'captura', 'Nueva inspección'], ['hallazgos', 'Hallazgos'], ['historial', 'Historial']];
-  if (isCoord()) n.push(['reportes', 'Reportes'], ['usuarios', 'Usuarios']);
+  if (mod === 'firmas') return isRP() ? [['pendientes', 'Pendientes de firma'], ['firmados', 'Firmados'], ['mifirma', 'Mi firma']] : [];
+  const n = mod === 'obs' ? [['nuevaobs', 'Nueva observación'], ['hallazgos', 'Observaciones']]
+    : mod === 'mrc' ? [['nuevamrc', 'Nueva mitigación'], ['mitigaciones', 'Mitigaciones']]
+      : [[mod === 'epp' ? 'nueva' : 'captura', 'Nueva inspección'], ['hallazgos', 'Hallazgos'], ['historial', 'Historial']];
+  if (isRP()) n.shift(); // el Responsable de planta consulta y firma; no captura
+  if (canView() && mod !== 'mrc') n.push(['reportes', 'Reportes']);
+  if (isCoord()) n.push(['usuarios', 'Usuarios']);
   return n;
 }
-// Hallazgos del módulo activo (EPP y sitios nunca se mezclan)
-const modH = (mod = S.mod) => live('Hallazgos').filter(h => isSitioH(h) === (mod === 'sitio'));
+// Hallazgos del módulo activo: EPP y sitios no se mezclan; Observación HSE los reúne todos
+const modH = (mod = S.mod) => mod === 'obs' ? live('Hallazgos') : live('Hallazgos').filter(h => origenH(h) === mod);
 function render() {
   { const m = (location.hash || '').slice(1).split('/')[0]; S.mod = MODS[m] ? m : null; }
   status();
   if (!S.me) return renderLogin();
   const [m, v] = (location.hash || '#inicio').slice(1).split('/');
   S.mod = MODS[m] ? m : null;
-  S.view = S.mod ? (navItems().some(n => n[0] === v) ? v : navItems()[0][0]) : 'inicio';
+  S.view = S.mod && navItems().length ? (navItems().some(n => n[0] === v) ? v : navItems()[0][0]) : 'inicio';
+  if (!navItems().length) S.mod = null;
   document.body.dataset.mod = S.mod || 'inicio';
   const hst = S.mod ? hallStats(modH()) : null, open = hst ? hst.vencidos + hst.pend : 0;
-  $('#modbar').innerHTML = S.mod ? `<a href="#inicio" class="home">‹ Inicio</a><span class="modname">${S.mod === 'epp' ? '🦺 Inspección de EPP' : '🏗️ Inspección de sitio de trabajo'}</span>` : '';
+  $('#modbar').innerHTML = S.mod ? `<a href="#inicio" class="home">‹ Inicio</a><span class="modname">${MODS[S.mod]}</span>` : '';
   const nav = $('#nav'); nav.innerHTML = navItems().map(([k, t]) => `<a href="#${S.mod}/${k}" class="${S.view === k ? 'on' : ''}">${t}${k === 'hallazgos' && open ? `<span class="ct">${open}</span>` : ''}</a>`).join('');
   nav.scrollLeft = 0; const on = nav.querySelector('.on'); if (on && on.offsetLeft + on.offsetWidth > nav.clientWidth) nav.scrollLeft = on.offsetLeft - 20;
-  $('#who').innerHTML = `${esc(S.me.nombre)} · ${isCoord() ? 'Coordinador' : 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
+  $('#who').innerHTML = `${esc(S.me.nombre)} · ${ROLES[S.me.rol] || 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
   $('#logout').onclick = logout;
   document.body.dataset.view = S.view;
-  const fn = ({ inicio: renderInicio, nueva: renderForm, captura: renderSitio, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
+  const fn = ({ inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
   try { fn(); }
   catch (e) {
     console.error(e);
     if (S.view === 'nueva') { try { ls.set('epp_draft', null); localStorage.removeItem('epp_draft'); F = blankForm(); fn(); return; } catch (e2) { console.error(e2); } }
+    if (S.view === 'nuevaobs') { try { localStorage.removeItem('epp_draft_obs'); OF = blankObs(); fn(); return; } catch (e2) { console.error(e2); } }
+    if (S.view === 'nuevamrc') { try { localStorage.removeItem('epp_draft_mrc'); MF = blankMrc(); fn(); return; } catch (e2) { console.error(e2); } }
     if (S.view === 'captura') { try { localStorage.removeItem('epp_draft_sitio'); SF = blankSitio(); fn(); return; } catch (e2) { console.error(e2); } }
     $('#main').innerHTML = `<section class="view"><p class="empty">No se pudo mostrar esta pantalla. <button class="btn" onclick="location.reload()">Recargar</button></p></section>`;
   }
 }
-window.addEventListener('hashchange', () => { if (S.view === 'nueva' && formDirty()) saveDraft(); if (S.view === 'captura') saveSitioDraft(); render(); });
+window.addEventListener('hashchange', () => { if (S.view === 'nueva' && formDirty()) saveDraft(); if (S.view === 'captura') saveSitioDraft(); if (S.view === 'nuevaobs') saveObsDraft(); if (S.view === 'nuevamrc') saveMrcDraft(); render(); });
 window.addEventListener('online', () => { status(); queueSync(200); });
 window.addEventListener('offline', status);
 
@@ -263,7 +284,8 @@ function combo(inputSel, field, onPick) {
 }
 function suggestions(field) {
   const seen = new Map();
-  live('Inspecciones').concat(live('Sitios')).sort((a, b) => String(b.creado_en).localeCompare(a.creado_en)).forEach(r => { const v = String(r[field] || '').replace(/\s+/g, ' ').trim(); if (v && !seen.has(norm(v))) seen.set(norm(v), v); });
+  if (field === 'disciplina') DISCIPLINAS.forEach(v => seen.set(norm(v), v));
+  live('Inspecciones').concat(live('Sitios'), live('Hallazgos'), live('Mitigaciones')).sort((a, b) => String(b.creado_en).localeCompare(a.creado_en)).forEach(r => { const v = String(r[field] || '').replace(/\s+/g, ' ').trim(); if (v && !seen.has(norm(v))) seen.set(norm(v), v); });
   return [...seen.values()].sort((a, b) => a.localeCompare(b, 'es'));
 }
 
@@ -313,13 +335,13 @@ function itemRow(k, n, i) {
       <div class="rates">${RATES.map(x => `<button class="rt ${r === x ? 'on r' + x.replace('/', '') : ''}" data-k="${k}" data-v="${x}" aria-pressed="${r === x}">${x}</button>`).join('')}</div></div>
     <input class="obs ${need && !(F.obs[k] || '').trim() ? 'req' : ''}" data-obs="${k}" value="${esc(F.obs[k] || '')}" placeholder="${need ? 'Describe el daño o deterioro (obligatorio)' : r === 'R' ? 'Describe el desgaste (opcional)' : 'Observaciones'}">
     ${r === 'M' ? `<div class="fotorow">${foto ? `<img src="${esc(photoSrc(foto))}" alt="Foto de evidencia"><button class="btn sm" data-foto="${k}">Cambiar foto</button>` : `<button class="btn sm cam req" data-foto="${k}">📷 Tomar foto (obligatoria)</button>`}</div>
-    <div class="dias ${F.dias[k] ? '' : 'need'}"><span>Tiempo estimado de cierre:</span>${TIEMPOS.map(t => `<button class="chip sm ${String(F.dias[k]) === String(t) ? 'on' : ''}" data-dk="${k}" data-d="${t}">${t} día${t > 1 ? 's' : ''}</button>`).join('')}</div>` : ''}
+    ${prioChips(k, F.dias[k], 'dk')}` : ''}
   </div>`;
 }
 function parseDias(r) {
   const out = {}; const t = String(r.tiempo_cierre || '');
-  if (/^\d+$/.test(t)) { ITEMS.forEach(([k]) => { if (r[k] === 'M') out[k] = t; }); return out; }
-  t.split(' | ').forEach(p => { const m = p.match(/^(.*): (\d+) días$/); if (m) { const it = ITEMS.find(([, n]) => n === m[1]); if (it) out[it[0]] = m[2]; } });
+  if (/^\d+$/.test(t)) { ITEMS.forEach(([k]) => { if (r[k] === 'M') out[k] = t + ' días'; }); return out; }
+  const m = parseTC(r); ITEMS.forEach(([k, n]) => { if (m[n]) out[k] = m[n]; });
   return out;
 }
 const anyM = () => Object.values(F.rate).includes('M');
@@ -463,7 +485,7 @@ async function saveInspection() {
     if (!r) { errs.push(['#it_' + k, 'Califica: ' + n]); continue; }
     if (r === 'M' && !(F.obs[k] || '').trim()) errs.push(['#it_' + k, 'Describe el daño de: ' + n]);
     if (r === 'M' && !F.foto[k]) errs.push(['#it_' + k, 'Toma la foto de: ' + n]);
-    if (r === 'M' && !F.dias[k]) errs.push(['#it_' + k, 'Elige el tiempo de cierre de: ' + n]);
+    if (r === 'M' && !isPrio(F.dias[k])) errs.push(['#it_' + k, 'Elige la clasificación (Alta, Media, Baja o Crítico) de: ' + n]);
   }
   if (!F.notificado) errs.push(['[data-n]', 'Indica si el trabajador fue notificado']);
   if (!F.firma_t) errs.push(['#box_firma_t', 'Falta la firma del trabajador']);
@@ -483,7 +505,7 @@ async function saveInspection() {
   const firmaT = await sigRef(F.firma_t), firmaS = await sigRef(F.firma_s);
   const prev = editing ? S.Inspecciones.find(r => r.id === F.id) : null;
   const rec = prev ? { ...prev } : { id: uid('I'), folio: folio('INS'), supervisor: S.me.nombre, creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
-  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: canonical('trabajador', F.trabajador), empresa: canonical('empresa', F.empresa), puesto: canonical('puesto', F.puesto), tiempo_cierre: ITEMS.filter(([k]) => F.rate[k] === 'M').map(([k, n]) => `${n}: ${F.dias[k]} días`).join(' | '), observaciones: F.observaciones.trim(), notificado: F.notificado, firma_trabajador: firmaT, firma_supervisor: firmaS });
+  Object.assign(rec, { fecha: F.fecha, hora: F.hora, planta: F.planta, trabajador: canonical('trabajador', F.trabajador), empresa: canonical('empresa', F.empresa), puesto: canonical('puesto', F.puesto), tiempo_cierre: ITEMS.filter(([k]) => F.rate[k] === 'M').map(([k, n]) => `${n}: ${F.dias[k]}`).join(' | '), observaciones: F.observaciones.trim(), notificado: F.notificado, firma_trabajador: firmaT, firma_supervisor: firmaS });
   if (!editing) { const g = F.geo || {}; Object.assign(rec, { lat: g.lat || '', lng: g.lng || '', precision_m: g.acc != null ? String(g.acc) : '', ubicacion_ts: g.ts || '', ubicacion_estado: g.estado || 'No disponible' }); }
   ITEMS.forEach(([k]) => { rec[k] = F.rate[k]; rec[k + '_obs'] = (F.obs[k] || '').trim(); rec[k + '_foto'] = F.rate[k] === 'M' ? (F.foto[k] || '') : ''; });
   await save('Inspecciones', rec, { silent: true });
@@ -494,7 +516,7 @@ async function saveInspection() {
     await save('Hallazgos', {
       id: uid('H'), folio: folio('HAL'), inspeccion_id: rec.id, inspeccion_folio: rec.folio, fecha_deteccion: rec.fecha, planta: rec.planta,
       supervisor: rec.supervisor, trabajador: rec.trabajador, empresa: rec.empresa, equipo: n, estado: 'M', descripcion: rec[k + '_obs'],
-      foto: rec[k + '_foto'], accion: 'Reemplazo', responsable: rec.supervisor, fecha_compromiso: addDays(rec.fecha, Number(F.dias[k] || 7)),
+      foto: rec[k + '_foto'], accion: 'Reemplazo', responsable: rec.supervisor, prioridad: F.dias[k], severidad: F.dias[k] === 'Baja' ? 'Bajo' : F.dias[k] === 'Media' ? 'Medio' : 'Alto', fecha_compromiso: plazo(rec.fecha, F.dias[k]), hora: rec.hora, origen: 'EPP',
       estatus: 'Abierto', fecha_cierre: '', nota_cierre: '', foto_cierre: '', verifico: '', fecha_verificacion: '', comentario_verificacion: '', creado_en: nowISO(), eliminado: ''
     }, { silent: true });
     nh++;
@@ -533,7 +555,7 @@ const empresaDe = r => r.empresa || ((S.Inspecciones.find(i => i.id === r.inspec
 function empresasDe(rows) { const m = new Map(); rows.forEach(r => { const e = String(empresaDe(r)).trim(); if (e && !m.has(norm(e))) m.set(norm(e), e); }); return [...m.values()].sort((a, b) => a.localeCompare(b)); }
 function passFl(f, r, fecha) {
   if (f.emp && norm(empresaDe(r)) !== norm(f.emp)) return false;
-  if (f.tipo && (f.tipo === 'sitio') !== isSitioH(r)) return false;
+  if (f.tipo && origenH(r) !== f.tipo) return false;
   const d = String(fecha || '').slice(0, 10);
   if (f.desde && (!d || d < f.desde)) return false;
   if (f.hasta && (!d || d > f.hasta)) return false;
@@ -542,7 +564,7 @@ function passFl(f, r, fecha) {
 function flBar(key, rows, dateLabel, withTipo) {
   const f = fl(key), emps = empresasDe(rows), on = f.emp || f.desde || f.hasta || f.tipo;
   return `<div class="flbar ${withTipo ? 'wt' : ''}" data-fl="${key}">
-    ${withTipo ? `<label class="f">Origen<select data-k="tipo"><option value="">EPP y sitios</option><option value="epp" ${f.tipo === 'epp' ? 'selected' : ''}>Solo EPP</option><option value="sitio" ${f.tipo === 'sitio' ? 'selected' : ''}>Solo sitios de trabajo</option></select></label>` : ''}
+    ${withTipo ? `<label class="f">Origen<select data-k="tipo"><option value="">Todos</option><option value="epp" ${f.tipo === 'epp' ? 'selected' : ''}>Inspección de EPP</option><option value="sitio" ${f.tipo === 'sitio' ? 'selected' : ''}>Inspección de sitio</option><option value="manual" ${f.tipo === 'manual' ? 'selected' : ''}>Captura directa</option></select></label>` : ''}
     <label class="f">Empresa<select data-k="emp"><option value="">Todas</option>${emps.map(e => `<option ${norm(e) === norm(f.emp) ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></label>
     <label class="f">Mes<input type="month" data-k="mes" value="${esc(f.mes)}"></label>
     <label class="f">Desde<input type="date" data-k="desde" value="${esc(f.desde)}"></label>
@@ -568,16 +590,17 @@ function renderHallazgos() {
   const cnt = { pend: 0, venc: 0, verif: 0, cerr: 0, todos: base.length }; for (const k of ['pend', 'venc', 'verif', 'cerr']) cnt[k] = base.filter(h => hMatch(h, k)).length;
   const q = (S.hQuery || '').toLowerCase();
   const list = base.filter(h => hMatch(h, S.hFilter))
-    .filter(h => !q || [h.equipo, h.trabajador, h.folio, h.inspeccion_folio, h.empresa, h.supervisor, h.descripcion].join(' ').toLowerCase().includes(q))
+    .filter(h => !q || [h.equipo, h.trabajador, h.folio, h.inspeccion_folio, h.empresa, h.supervisor, h.descripcion, h.peligros, h.ubicacion, h.disciplina].join(' ').toLowerCase().includes(q))
     .sort((a, b) => S.hFilter === 'cerr' ? String(b.fecha_verificacion).localeCompare(a.fecha_verificacion) : String(a.fecha_compromiso).localeCompare(b.fecha_compromiso));
   $('#main').innerHTML = `<section class="view wide">
     <div class="chips filt">${H_FILTERS.map(([k, t]) => `<button class="chip ${S.hFilter === k ? 'on' : ''} ${k === 'venc' && cnt.venc ? 'alert' : ''}" data-f="${k}">${t} <span class="n">${cnt[k]}</span></button>`).join('')}</div>
-    ${flBar('hall_' + S.mod, all, 'fecha en que se detectó el hallazgo')}
-    <input class="search" id="hq" placeholder="${S.mod === 'sitio' ? 'Buscar por punto, responsable, empresa, folio…' : 'Buscar por equipo, trabajador, folio…'}" value="${esc(S.hQuery || '')}">
-    <p class="mut sm">${list.length} hallazgo(s) en esta lista</p>
+    ${flBar('hall_' + S.mod, all, 'fecha en que se detectó', S.mod === 'obs')}
+    <input class="search" id="hq" placeholder="${S.mod === 'sitio' ? 'Buscar por punto, responsable, empresa, folio…' : S.mod === 'obs' ? 'Buscar por peligro, trabajador, empresa, ubicación, folio…' : 'Buscar por equipo, trabajador, folio…'}" value="${esc(S.hQuery || '')}">
+    <p class="mut sm">${list.length} ${S.mod === 'obs' ? 'observación(es)' : 'hallazgo(s)'} en esta lista${S.mod === 'obs' ? ' · aquí aparecen automáticamente los hallazgos de EPP y de sitios de trabajo' : ''}</p>
     ${list.length ? `<div class="cards">${list.map(h => `<button class="hcard" data-h="${esc(h.id)}">
         ${h.foto ? `<img src="${esc(photoSrc(h.foto))}" alt="" loading="lazy">` : '<div class="noimg">Sin foto</div>'}
         <div class="hc"><div class="hrow"><b>${esc(h.equipo)}</b>${statusPill(h)}</div>
+        <div>${S.mod === 'obs' ? `<span class="tag ${origenH(h) === 'sitio' ? 'tS' : origenH(h) === 'manual' ? 'tM' : ''}">${ORIGEN_TXT[origenH(h)]}</span> ` : ''}${prioPill(h)}${h.tipo_obs === 'Observación positiva' ? '<span class="pill pB">Positiva</span>' : ''}</div>
 
         <div class="mut sm">${esc(h.folio)} · ${esc(h.trabajador)} · ${esc(h.planta)}</div>
         <div class="sm ${isVencido(h) ? 'red' : ''}">Compromiso: ${fmtD(h.fecha_compromiso)}${isVencido(h) ? ` (${daysBetween(h.fecha_compromiso, today())} día(s) de retraso)` : ''}</div>
@@ -595,9 +618,16 @@ function openHallazgo(id) {
   const seg = live('Seguimiento').filter(s => s.hallazgo_id === id).sort((a, b) => String(a.creado_en).localeCompare(b.creado_en));
   const open = h.estatus === 'Abierto' || h.estatus === 'En proceso';
   const coord = isCoord();
-  modal(`<div class="mhd"><div><h2>${esc(h.equipo)}</h2><div class="mut sm">${esc(h.folio)} · Inspección ${esc(h.inspeccion_folio)}</div></div>${statusPill(h)}</div>
+  const ov = obsView(h), mrc = live('Mitigaciones').find(m => m.hallazgo_id === h.id), man = origenH(h) === 'manual';
+  modal(`<div class="mhd"><div><h2>${esc(h.equipo)}</h2><div class="mut sm">${esc(h.folio)} · ${man ? 'Observación HSE (captura directa)' : 'Inspección ' + esc(h.inspeccion_folio)}</div></div>${statusPill(h)}</div>
+    <div>${prioPill(h)}${h.prioridad === 'Crítico' ? ' <span class="red sm">Riesgo significativo: requiere Mitigación de Riesgo Crítico</span>' : ''}</div>
     <dl class="kv">
-      <dt>Origen</dt><dd>${isSitioH(h) ? 'Inspección de sitio de trabajo' : 'Inspección de EPP'}</dd>
+      <dt>Origen</dt><dd>${ORIGEN_TXT[origenH(h)]}</dd>
+      <dt>Clasificación</dt><dd>${isPrio(h.prioridad) ? `${esc(h.prioridad)} · ${esc(PRIO_DESC[h.prioridad])}` : h.tipo_obs === 'Observación positiva' ? 'Observación positiva' : 'Sin clasificar'}${ov.severidad ? ' · severidad ' + esc(ov.severidad) : ''}</dd>
+      <dt>Tipo de peligro</dt><dd>${esc(ov.tipo || '')}${ov.peligros.length ? ' · ' + ov.peligros.map(esc).join(', ') : ''}${ov.otro ? ' (' + esc(ov.otro) + ')' : ''}${ov.casi === 'Sí' ? ' · <b>casi incidente</b>' : ''}</dd>
+      ${man && h.ubicacion ? `<dt>Ubicación</dt><dd>${esc(h.ubicacion)}</dd>` : ''}
+      ${mrc ? `<dt>Mitigación</dt><dd><button class="lnk" data-omrc="${esc(mrc.id)}">${esc(mrc.folio)}</button> · ${esc(mrc.estatus)}</dd>` : ''}
+      <dt>Firma Resp. de planta</dt><dd>${h.firma_rp ? `${esc(h.firma_rp_nombre)} · ${fmtDT(h.firma_rp_fecha)}` : 'Pendiente'}</dd>
       <dt>${isSitioH(h) ? 'Responsable del sitio' : 'Trabajador'}</dt><dd>${esc(h.trabajador)} · ${esc(h.empresa)}</dd>
       <dt>Planta</dt><dd>${esc(h.planta)}</dd>
       <dt>Detectado</dt><dd>${fmtD(h.fecha_deteccion)} por ${esc(h.supervisor)}</dd>
@@ -612,15 +642,19 @@ function openHallazgo(id) {
     <h3>Seguimiento</h3>
     ${seg.length ? `<ol class="tl">${seg.map(s => `<li><b>${fmtD(s.fecha)}</b> · ${esc(s.registro)} · <i>${esc(s.estatus)}</i><br>${esc(s.avance)}${s.foto ? `<br><img src="${esc(photoSrc(s.foto))}" alt="">` : ''}</li>`).join('')}</ol>` : '<p class="mut sm">Sin avances registrados.</p>'}
     <div class="acts">
-      ${open ? `<button class="btn" data-a="avance">Registrar avance</button><button class="btn pri" data-a="atender">Marcar como atendido</button>` : ''}
+      ${open && !isRP() ? `<button class="btn" data-a="avance">Registrar avance</button><button class="btn pri" data-a="atender">Marcar como atendido</button>` : ''}
       ${coord && h.estatus === 'Por verificar' ? `<button class="btn ok" data-a="cerrar">Cerrar hallazgo</button><button class="btn" data-a="regresar">Regresar a pendiente</button>` : ''}
       ${coord && h.estatus === 'Cerrado' ? `<button class="btn" data-a="regresar">Reabrir</button>` : ''}
-      ${coord ? `<button class="btn" data-a="editar">Editar</button><button class="btn danger" data-a="eliminar">Eliminar</button>` : ''}
+      ${canView() ? '<button class="btn pri" data-a="pdf">Formato Observación HSE (PDF)</button>' : ''}
+      ${isRP() && !h.firma_rp ? '<button class="btn ok" data-a="firmar">Firmar de enterado</button>' : ''}
+      ${!mrc && h.estatus !== 'Cerrado' && h.tipo_obs !== 'Observación positiva' && !isRP() && (coord || h.prioridad === 'Crítico') ? `<button class="btn danger" data-a="mrc">${h.prioridad === 'Crítico' ? 'Registrar Mitigación de Riesgo Crítico' : 'Reclasificar a Mitigación de Riesgo Crítico'}</button>` : ''}
+      ${coord ? `<button class="btn" data-a="editar">Editar / reclasificar</button><button class="btn danger" data-a="eliminar">Eliminar</button>` : ''}
       <button class="btn" data-a="x">Cerrar ventana</button>
     </div>`);
   $('#modal').onclick = e => {
+    const om = e.target.closest('[data-omrc]'); if (om) return openMrc(om.dataset.omrc);
     const a = e.target.closest('[data-a]'); if (!a) return;
-    ({ x: closeModal, avance: () => hAvance(h), atender: () => hAtender(h), cerrar: () => hCerrar(h), regresar: () => hRegresar(h), editar: () => hEditar(h), eliminar: () => hEliminar(h) })[a.dataset.a]();
+    ({ pdf: () => informeObs(h), firmar: () => firmarDocs([{ t: 'Hallazgos', r: h }]), mrc: () => mrcFromHallazgo(h), x: closeModal, avance: () => hAvance(h), atender: () => hAtender(h), cerrar: () => hCerrar(h), regresar: () => hRegresar(h), editar: () => hEditar(h), eliminar: () => hEliminar(h) })[a.dataset.a]();
   };
 }
 async function addSeg(h, avance, estatus, foto) {
@@ -632,6 +666,8 @@ function formModal(title, fields, onOk, okLabel = 'Guardar', caption = null) {
   const fotos = {};
   modal(`<h2>${title}</h2>${fields.map(f => f.type === 'foto'
     ? `<div class="f">${f.label}<div class="fotorow" id="fr_${f.k}"><button class="btn sm cam ${f.req ? 'req' : ''}" data-ph="${f.k}">📷 Tomar foto${f.req ? ' (obligatoria)' : ''}</button></div></div>`
+    : f.type === 'check' ? `<label class="chk"><input type="checkbox" id="m_${f.k}"> ${esc(f.label)}</label>`
+    : f.type === 'select' ? `<label class="f">${f.label}<select id="m_${f.k}">${f.opts.map(o => `<option ${o === f.v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`
     : f.type === 'textarea' ? `<label class="f">${f.label}<textarea id="m_${f.k}" rows="3">${esc(f.v || '')}</textarea></label>`
       : `<label class="f">${f.label}<input id="m_${f.k}" type="${f.type || 'text'}" value="${esc(f.v || '')}"></label>`).join('')}
     <p class="err" id="mErr"></p><div class="acts"><button class="btn pri" id="mOk">${okLabel}</button><button class="btn" id="mCancel">Cancelar</button></div>`);
@@ -643,7 +679,7 @@ function formModal(title, fields, onOk, okLabel = 'Guardar', caption = null) {
   $('#mOk').onclick = async () => {
     const v = {};
     for (const f of fields) {
-      v[f.k] = f.type === 'foto' ? fotos[f.k] || '' : $('#m_' + f.k).value.trim();
+      v[f.k] = f.type === 'foto' ? fotos[f.k] || '' : f.type === 'check' ? ($('#m_' + f.k).checked ? 'Sí' : '') : $('#m_' + f.k).value.trim();
       if (f.req && !v[f.k]) { $('#mErr').textContent = 'Falta: ' + f.label; return; }
     }
     await onOk(v); closeModal(); render(); queueSync(300);
@@ -678,8 +714,17 @@ function hRegresar(h) {
   });
 }
 function hEditar(h) {
-  formModal('Editar hallazgo', [{ k: 'descripcion', label: 'Descripción del daño', type: 'textarea', v: h.descripcion, req: true }, { k: 'accion', label: 'Acción', v: h.accion }, { k: 'responsable', label: 'Responsable', v: h.responsable }, { k: 'fecha_compromiso', label: 'Fecha compromiso', type: 'date', v: h.fecha_compromiso, req: true }], async v => {
-    await save('Hallazgos', { ...h, ...v }, { silent: true }); toast('Hallazgo actualizado');
+  formModal('Editar / reclasificar', [
+    { k: 'prioridad', label: 'Clasificación (6.4 / 6.5)', type: 'select', opts: ['Alta', 'Media', 'Baja', 'Crítico'], v: isPrio(h.prioridad) ? h.prioridad : 'Media' },
+    { k: 'severidad', label: 'Severidad potencial del daño', type: 'select', opts: ['Alto', 'Medio', 'Bajo'], v: h.severidad || 'Medio' },
+    { k: 'descripcion', label: 'Descripción', type: 'textarea', v: h.descripcion, req: true }, { k: 'accion', label: 'Acción', v: h.accion }, { k: 'responsable', label: 'Responsable', v: h.responsable },
+    { k: 'fecha_compromiso', label: 'Fecha compromiso (si cambias la clasificación y dejas esta fecha igual, se recalcula)', type: 'date', v: h.fecha_compromiso, req: true }
+  ], async v => {
+    const re = v.prioridad !== h.prioridad;
+    if (re && v.fecha_compromiso === h.fecha_compromiso) v.fecha_compromiso = plazo(h.fecha_deteccion, v.prioridad);
+    await save('Hallazgos', { ...h, ...v }, { silent: true });
+    if (re) await addSeg(h, `Reclasificado de ${h.prioridad || 'sin clasificar'} a ${v.prioridad}`, h.estatus);
+    toast(re ? 'Hallazgo reclasificado' : 'Hallazgo actualizado');
   });
 }
 function hEliminar(h) {
@@ -699,9 +744,9 @@ function renderHistorial() {
     ${flBar('hist', all, 'fecha de la inspección')}
     <input class="search" id="iq" placeholder="Buscar por trabajador, empresa, supervisor, folio, fecha…" value="${esc(S.iQuery || '')}">
     <p class="mut sm">${list.length} de ${all.length} inspección(es)</p>
-    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${isCoord() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${canView() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
       ${list.map(r => { const c = counts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-i="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.trabajador)}</td><td>${esc(r.empresa)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
-        <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td>${isCoord() ? `<td><button class="btn sm pri" data-pdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
+        <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td>${canView() ? `<td><button class="btn sm pri" data-pdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
     </tbody></table></div>` : `<p class="empty">${all.length ? 'Ninguna inspección coincide con los filtros.' : 'Aún no hay inspecciones registradas.'}</p>`}
   </section>`;
   bindFl('hist', renderHistorial);
@@ -714,16 +759,17 @@ function openInspeccion(id) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Inspección ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
     <dl class="kv"><dt>Trabajador</dt><dd>${esc(r.trabajador)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Puesto</dt><dd>${esc(r.puesto)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
-    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(/^\d+$/.test(r.tiempo_cierre) ? r.tiempo_cierre + ' día(s)' : r.tiempo_cierre.split(' | ').join('<br>')).replace(/&lt;br&gt;/g, '<br>')}</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${isCoord() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(/^\d+$/.test(r.tiempo_cierre) ? r.tiempo_cierre + ' día(s)' : r.tiempo_cierre.split(' | ').join('<br>')).replace(/&lt;br&gt;/g, '<br>')}</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${canView() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}<dt>Firma Resp. de planta</dt><dd>${r.firma_rp ? `${esc(r.firma_rp_nombre)} · ${fmtDT(r.firma_rp_fecha)}` : 'Pendiente'}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
     ${SECS.map(s => `<h3>${s.t}</h3><ul class="ilist">${s.items.map(([k, n]) => `<li><span class="mini r${String(r[k]).replace('/', '')}">${esc(r[k] || '—')}</span><span>${esc(n)}${r[k + '_obs'] ? `<br><i class="mut">${esc(r[k + '_obs'])}</i>` : ''}${r[k + '_foto'] ? `<br><img src="${esc(photoSrc(r[k + '_foto']))}" alt="">` : ''}</span></li>`).join('')}</ul>`).join('')}
     ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
     ${(r.firma_trabajador || r.firma_supervisor) ? `<h3>Firmas</h3><div class="pics">${r.firma_trabajador ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_trabajador))}" alt=""><figcaption>Trabajador</figcaption></figure>` : ''}${r.firma_supervisor ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_supervisor))}" alt=""><figcaption>Supervisor</figcaption></figure>` : ''}</div>` : ''}
-    <div class="acts">${isCoord() ? `<button class="btn pri" data-a="pdf">Informe PDF</button><button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>` : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
+    <div class="acts">${canView() ? '<button class="btn pri" data-a="pdf">Informe PDF</button>' : ''}${isRP() && !r.firma_rp ? '<button class="btn ok" data-a="firmar">Firmar de enterado</button>' : ''}${isCoord() ? '<button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>' : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
   $('#modal').onclick = e => {
     const oh = e.target.closest('[data-oh]'); if (oh) return openHallazgo(oh.dataset.oh);
     const a = e.target.closest('[data-a]'); if (!a) return;
     if (a.dataset.a === 'x') closeModal();
     if (a.dataset.a === 'pdf') informe(r);
+    if (a.dataset.a === 'firmar') firmarDocs([{ t: 'Inspecciones', r }]);
     if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, dias: parseDias(r), observaciones: r.observaciones, notificado: r.notificado, firma_t: r.firma_trabajador || '', firma_s: r.firma_supervisor || '' }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#epp/nueva'; render(); }
     if (a.dataset.a === 'del') confirmBox(`¿Eliminar la inspección ${r.folio}${hs.length ? ' y sus ' + hs.length + ' hallazgo(s)' : ''}?`, 'Eliminar', async () => {
       await save('Inspecciones', { ...r, eliminado: 'TRUE' }, { silent: true });
@@ -736,6 +782,7 @@ function openInspeccion(id) {
 /* ---------------- reportes (coordinador) ---------------- */
 function renderReportes() {
   if (S.mod === 'sitio') return renderReportesSitio();
+  if (S.mod === 'obs') return renderReportesObs();
   const R = S.rep || (S.rep = { desde: today().slice(0, 8) + '01', hasta: today(), planta: '', sup: '' });
   const sups = [...new Set(live('Inspecciones').map(r => r.supervisor).filter(Boolean))].sort();
   const ins = live('Inspecciones').filter(r => r.fecha >= R.desde && r.fecha <= R.hasta && (!R.planta || r.planta === R.planta) && (!R.sup || r.supervisor === R.sup));
@@ -788,15 +835,18 @@ function renderReportes() {
 function exportCSV(kind) {
   const { ins, hsAll: hs, sit } = S.repData;
   let head, rows;
-  if (kind === 'sitios') {
+  if (kind === 'mitigaciones') {
+    head = ['Folio', 'Fecha', 'Hora identificación', 'Planta', 'Ubicación', 'Trabajador', 'Empresa', 'Puesto', 'Jefe directo', 'Supervisor HSE', 'Tipo', 'Tipo de peligro', 'Causa', 'Faltas', 'Actividad suspendida', 'Hora suspensión', 'Controles inmediatos', 'Compromiso', 'Hallazgo origen', 'Estatus', 'Fecha cierre', 'Hora cierre', 'Tiempo de atención', 'Verificó', 'Nota de cierre', 'Firma Resp. planta'];
+    rows = (S.repData.mrc || []).map(m => [m.folio, m.fecha, m.hora, m.planta, m.ubicacion, m.trabajador, m.empresa, m.puesto, m.jefe_directo, m.supervisor, m.tipo_obs, m.peligros, m.causa, m.faltas, m.suspendida, m.hora_suspension, m.controles, m.compromiso, m.hallazgo_folio, m.estatus, m.fecha_cierre, m.hora_cierre, mrcHoras(m), m.verifico, m.nota_cierre, m.firma_rp ? m.firma_rp_nombre + ' ' + fmtDT(m.firma_rp_fecha) : 'Pendiente']);
+  } else if (kind === 'sitios') {
     head = ['Folio', 'Fecha', 'Hora', 'Planta', 'Actividad', 'Empresa', 'Responsable', 'Supervisor', ...SQ.flatMap((q, i) => [`P${i + 1} ${q.n}`, `Comentario P${i + 1}`, `Foto P${i + 1}`]), 'Cumplen', 'No cumplen', 'N/A', 'Tiempo de cierre', 'Observaciones'];
     rows = (sit || []).map(r => { const c = sCounts(r); return [r.folio, r.fecha, r.hora, r.planta, r.actividad, r.empresa, r.responsable, r.supervisor, ...SQ.flatMap(q => [r[q.k], r[q.k + '_obs'], String(r[q.k + '_foto'] || '').startsWith('local:') ? '' : r[q.k + '_foto']]), c.ok, c.bad, c.na, r.tiempo_cierre, r.observaciones]; });
   } else if (kind === 'inspecciones') {
     head = ['Folio', 'Fecha', 'Hora', 'Planta', 'Trabajador', 'Empresa', 'Puesto', 'Supervisor', ...ITEMS.flatMap(([, n]) => [n, 'Obs ' + n]), 'Tiempo de cierre (días)', 'Observaciones', 'Trabajador notificado'];
     rows = ins.map(r => [r.folio, r.fecha, r.hora, r.planta, r.trabajador, r.empresa, r.puesto, r.supervisor, ...ITEMS.flatMap(([k]) => [r[k], r[k + '_obs']]), r.tiempo_cierre, r.observaciones, r.notificado]);
   } else {
-    head = ['Folio', 'Folio inspección', 'Fecha detección', 'Planta', 'Supervisor', 'Trabajador', 'Empresa', 'Equipo', 'Descripción', 'Acción', 'Responsable', 'Fecha compromiso', 'Estatus', 'Vencido', 'Fecha atención', 'Nota de cierre', 'Verificó', 'Fecha verificación', 'Foto', 'Foto cierre'];
-    rows = hs.map(h => [h.folio, h.inspeccion_folio, h.fecha_deteccion, h.planta, h.supervisor, h.trabajador, h.empresa, h.equipo, h.descripcion, h.accion, h.responsable, h.fecha_compromiso, h.estatus, isVencido(h) ? 'Sí' : 'No', h.fecha_cierre, h.nota_cierre, h.verifico, h.fecha_verificacion, String(h.foto).startsWith('local:') ? '' : h.foto, String(h.foto_cierre).startsWith('local:') ? '' : h.foto_cierre]);
+    head = ['Origen', 'Prioridad', 'Severidad', 'Tipo', 'Tipo de peligro', 'Casi incidente', 'Firma Resp. planta', 'Folio', 'Folio inspección', 'Fecha detección', 'Planta', 'Supervisor', 'Trabajador', 'Empresa', 'Equipo', 'Descripción', 'Acción', 'Responsable', 'Fecha compromiso', 'Estatus', 'Vencido', 'Fecha atención', 'Nota de cierre', 'Verificó', 'Fecha verificación', 'Foto', 'Foto cierre'];
+    rows = hs.map(h => { const v = obsView(h); return [ORIGEN_TXT[v.o], h.prioridad, v.severidad, v.tipo, v.peligros.join(', '), v.casi, h.firma_rp ? 'Firmado ' + fmtDT(h.firma_rp_fecha) : 'Pendiente', h.folio, h.inspeccion_folio, h.fecha_deteccion, h.planta, h.supervisor, h.trabajador, h.empresa, h.equipo, h.descripcion, h.accion, h.responsable, h.fecha_compromiso, h.estatus, isVencido(h) ? 'Sí' : 'No', h.fecha_cierre, h.nota_cierre, h.verifico, h.fecha_verificacion, String(h.foto).startsWith('local:') ? '' : h.foto, String(h.foto_cierre).startsWith('local:') ? '' : h.foto_cierre]; });
   }
   const csv = '﻿' + [head, ...rows].map(r => r.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -839,6 +889,8 @@ table.t{width:100%;border-collapse:collapse;font-size:12px}
 .sigs img{height:70px;max-width:100%;object-fit:contain;display:block;margin:0 auto}
 .sigs .ln{border-top:1px solid #222;padding-top:4px}
 .sigs .nm{font-size:11px;color:#444}
+.rpwrap{display:flex;justify-content:center;margin-top:22px}.rpsig{text-align:center;min-width:46%}.rpsig img{height:64px;max-width:100%;object-fit:contain;display:block;margin:0 auto}
+.rpsig .ln{border-top:1px solid #222;padding-top:3px;font-size:11px}.rpsig .ln small{font-size:9.5px;color:#444}.rpsig .nm{font-size:10.5px;color:#444}.rpsig .pend{height:60px;display:flex;align-items:flex-end;justify-content:center;color:#be1e37;font-weight:700;font-size:11px;letter-spacing:.05em}
 .meta{margin-top:18px;font-size:10px;color:#555;border-top:2px solid #be1e37;padding-top:6px;display:flex;justify-content:space-between;gap:10px}
 .ann h2{font-size:14px;margin:6px 0 10px;color:#be1e37}
 .ann figure{display:inline-block;width:48%;margin:0 1% 8px;vertical-align:top}
@@ -866,14 +918,14 @@ function hBlockHtml(h, img, hFoto) {
       <div class="hbh"><b>${esc(h.folio)} · ${esc(h.equipo)}</b><span class="st ${stCls}">${venc ? 'VENCIDO · ' : ''}${esc(h.estatus).toUpperCase()}</span></div>
       <table class="kv"><tbody>
         <tr><th>Detectado</th><td>${fmtD(h.fecha_deteccion)} por ${esc(h.supervisor)}</td><th>Fecha compromiso</th><td>${fmtD(h.fecha_compromiso)}</td></tr>
-        <tr><th>${isSitioH(h) ? 'Lo observado' : 'Descripción del daño'}</th><td colspan="3">${esc(h.descripcion)}</td></tr>
+        <tr><th>${origenH(h) === 'epp' ? 'Descripción del daño' : 'Lo observado'}</th><td colspan="3">${esc(h.descripcion)}</td></tr>
         <tr><th>Acción</th><td>${esc(h.accion)}</td><th>Responsable</th><td>${esc(h.responsable)}</td></tr>
         <tr><th>Atención</th><td colspan="3">${h.fecha_cierre ? `${fmtD(h.fecha_cierre)} — ${esc(h.nota_cierre)}` : 'Pendiente'}</td></tr>
         <tr><th>Verificación / cierre</th><td colspan="3">${h.verifico ? `Cerrado por ${esc(h.verifico)} el ${fmtD(h.fecha_verificacion)}${h.comentario_verificacion ? ' — ' + esc(h.comentario_verificacion) : ''}` : h.comentario_verificacion ? `Regresado: ${esc(h.comentario_verificacion)}` : 'Pendiente'}</td></tr>
         <tr><th>Días transcurridos</th><td>${dias} día(s)${fin ? '' : ' (abierto)'}</td><th>¿Cumplió el plazo?</th><td>${aTiempo}</td></tr>
       </tbody></table>
       ${seg.length ? `<div class="segt">Seguimiento</div><table class="sg"><thead><tr><th>Fecha</th><th>Registró</th><th>Avance / acción</th><th>Estatus</th></tr></thead><tbody>${seg.map(x => `<tr><td>${fmtD(x.fecha)}</td><td>${esc(x.registro)}</td><td>${esc(x.avance)}</td><td>${esc(x.estatus)}</td></tr>`).join('')}</tbody></table>` : ''}
-      <div class="ph">${hFoto(h.foto, isSitioH(h) ? '<b>Antes</b> · evidencia de lo observado' : '<b>Antes</b> · evidencia del daño')}${hFoto(h.foto_cierre, '<b>Después</b> · evidencia de cierre')}${seg.filter(x => x.foto && x.foto !== h.foto_cierre).map(x => hFoto(x.foto, `Avance ${fmtD(x.fecha)}`)).join('')}</div>
+      <div class="ph">${hFoto(h.foto, origenH(h) === 'epp' ? '<b>Antes</b> · evidencia del daño' : '<b>Antes</b> · evidencia de lo observado')}${hFoto(h.foto_cierre, '<b>Después</b> · evidencia de cierre')}${seg.filter(x => x.foto && x.foto !== h.foto_cierre).map(x => hFoto(x.foto, `Avance ${fmtD(x.fecha)}`)).join('')}</div>
     </div>`;
   }
 function resumenHtml(hs) { return hs.length ? `<table class="sg"><thead><tr><th>Hallazgo</th><th>Equipo / punto</th><th>Compromiso</th><th>Atendido</th><th>Cerrado</th><th>Estatus</th></tr></thead><tbody>${hs.map(h => `<tr><td>${esc(h.folio)}</td><td>${esc(h.equipo)}</td><td>${fmtD(h.fecha_compromiso)}</td><td>${h.fecha_cierre ? fmtD(h.fecha_cierre) : '—'}</td><td>${h.fecha_verificacion && h.estatus === 'Cerrado' ? fmtD(h.fecha_verificacion) : '—'}</td><td>${esc(h.estatus)}${isVencido(h) ? ' (vencido)' : ''}</td></tr>`).join('')}</tbody></table>` : ''; }
@@ -889,7 +941,7 @@ function informe(r) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === r.id);
   const dias = parseDias(r);
   const table = (title, sec) => `${title ? `<div class="stitle">${title}</div>` : ''}<table class="t"><thead><tr><th class="no" rowspan="2">No</th><th class="eq" rowspan="2">Equipo</th><th colspan="3">Estado en que<br>se encuentra</th><th class="ob" rowspan="2">Observaciones</th></tr><tr class="sub"><th></th><th></th><th></th></tr></thead><tbody>
-    ${sec.items.map(([k], i) => { const v = r[k]; const cell = x => `<td class="rt ${v === x ? 'on r' + x : ''}">${v === x ? `<span>${x}</span>` : x}</td>`; const ob = [v === 'N/A' ? 'No aplica' : '', r[k + '_obs'], v === 'M' && dias[k] ? `Cierre estimado: ${dias[k]} días` : ''].filter(Boolean).join(' · '); return `<tr><td class="no">${i + 1}</td><td class="eq">${esc(FMT_NAMES[k] || ITEM_NAME[k])}</td>${cell('B')}${cell('R')}${cell('M')}<td class="ob">${esc(ob)}</td></tr>`; }).join('')}</tbody></table>`;
+    ${sec.items.map(([k], i) => { const v = r[k]; const cell = x => `<td class="rt ${v === x ? 'on r' + x : ''}">${v === x ? `<span>${x}</span>` : x}</td>`; const ob = [v === 'N/A' ? 'No aplica' : '', r[k + '_obs'], v === 'M' ? tcTxt(dias[k]) : ''].filter(Boolean).join(' · '); return `<tr><td class="no">${i + 1}</td><td class="eq">${esc(FMT_NAMES[k] || ITEM_NAME[k])}</td>${cell('B')}${cell('R')}${cell('M')}<td class="ob">${esc(ob)}</td></tr>`; }).join('')}</tbody></table>`;
   const c = counts(r);
   // Historia completa de cada hallazgo: detección → avances → atención → verificación/cierre
   const hFoto = (v, cap) => v ? `<figure><img src="${esc(img(v))}" alt=""><figcaption>${cap}</figcaption></figure>` : '';
@@ -920,6 +972,7 @@ ${REPORT_CSS}</style></head><body>
   <div>${r.firma_trabajador ? `<img src="${esc(img(r.firma_trabajador))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Firma del trabajador</div><div class="nm">${esc(r.trabajador)}</div></div>
   <div>${r.firma_supervisor ? `<img src="${esc(img(r.firma_supervisor))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Firma del supervisor que realiza la inspección</div><div class="nm">${esc(r.supervisor)}</div></div>
  </div>
+ <div class="rpwrap">${rpSigHtml(r, img)}</div>
  <div class="meta"><span>Ubicación del equipo: ${r.lat && r.lng ? `${esc(r.lat)}, ${esc(r.lng)}${r.precision_m ? ' (±' + esc(r.precision_m) + ' m)' : ''}` : esc(r.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
  ${annex}
 </div></body></html>`;
@@ -929,18 +982,6 @@ ${REPORT_CSS}</style></head><body>
 }
 
 /* ---------------- inicio: elegir tipo de inspección ---------------- */
-function renderInicio() {
-  const hoy = today();
-  const card = (mod, href, ico, title, desc, n, draft) => { const st = hallStats(modH(mod)); return `<a class="pcard" href="${href}"><span class="pic">${ico}</span><b>${title}</b><span>${desc}</span>
-      <small>${n} hoy · hallazgos abiertos: <b>${st.pend + st.vencidos}</b>${st.vencidos ? ` · <em>${st.vencidos} vencido(s)</em>` : ''}${draft ? ' · <em>captura sin terminar</em>' : ''}</small></a>`; };
-  $('#main').innerHTML = `<section class="view inicio">
-    <h2>¿Qué vas a inspeccionar?</h2>
-    <div class="pick">
-      ${card('epp', '#epp/nueva', '🦺', 'Inspección de EPP', 'Equipo de protección personal y herramientas del trabajador', live('Inspecciones').filter(r => r.fecha === hoy).length, !!(ls.get('epp_draft', null) || {}).trabajador)}
-      ${card('sitio', '#sitio/captura', '🏗️', 'Inspección de sitio de trabajo', 'Permiso de trabajo, condiciones y actos inseguros, LOTO, comunicación…', live('Sitios').filter(r => r.fecha === hoy).length, !!(ls.get('epp_draft_sitio', null) || {}).actividad)}
-    </div>
-  </section>`;
-}
 
 /* ---------------- inspección de sitio de trabajo ---------------- */
 // [clave, pregunta del formato, respuesta que CUMPLE, nombre corto, qué pedir en el comentario]
@@ -1009,7 +1050,7 @@ function sqRow(q, i) {
     <div class="rates">${SANS.map(x => { const cls = a !== x ? '' : x === 'N/A' ? 'on rNA' : isBad(q, x) ? 'on rM' : 'on rB'; return `<button class="rt ${cls}" data-sk="${q.k}" data-v="${x}" aria-pressed="${a === x}">${x}</button>`; }).join('')}${bad ? '<span class="nc">No cumple</span>' : ''}</div>
     <input class="obs ${needObs && !(SF.obs[q.k] || '').trim() ? 'req' : ''}" data-sobs="${q.k}" value="${esc(SF.obs[q.k] || '')}" placeholder="${esc(ph)}">
     <div class="fotorow">${foto ? `<img src="${esc(photoSrc(foto))}" alt="Foto de evidencia"><button class="btn sm" data-sfoto="${q.k}">Cambiar foto</button>` : `<button class="btn sm cam req" data-sfoto="${q.k}">📷 Tomar foto de evidencia (obligatoria)</button>`}</div>
-    ${bad ? `<div class="dias ${SF.dias[q.k] ? '' : 'need'}"><span>Tiempo estimado de cierre:</span>${TIEMPOS.map(t => `<button class="chip sm ${String(SF.dias[q.k]) === String(t) ? 'on' : ''}" data-sdk="${q.k}" data-d="${t}">${t} día${t > 1 ? 's' : ''}</button>`).join('')}</div>` : ''}
+    ${bad ? prioChips(q.k, SF.dias[q.k], 'sdk') : ''}
   </div>`;
 }
 function redrawSq(k) { const i = SQ.findIndex(q => q.k === k); const tmp = document.createElement('div'); tmp.innerHTML = sqRow(SQ[i], i + 1); $('#sq_' + k).replaceWith(tmp.firstElementChild); }
@@ -1058,7 +1099,7 @@ async function saveSitio() {
     if (!a) { errs.push([sel, 'Contesta la ' + n]); return; }
     if ((isBad(q, a) || q.always) && !(SF.obs[q.k] || '').trim()) errs.push([sel, 'Falta el comentario de la ' + n]);
     if (!SF.foto[q.k]) errs.push([sel, 'Falta la foto de evidencia de la ' + n]);
-    if (isBad(q, a) && !SF.dias[q.k]) errs.push([sel, 'Elige el tiempo de cierre de la ' + n]);
+    if (isBad(q, a) && !isPrio(SF.dias[q.k])) errs.push([sel, 'Elige la clasificación (Alta, Media, Baja o Crítico) de la ' + n]);
   });
   if (!SF.sfirma_r) errs.push(['#box_sfirma_r', 'Falta la firma del responsable de la actividad']);
   if (!SF.sfirma_s) errs.push(['#box_sfirma_s', 'Falta la firma del supervisor']);
@@ -1079,7 +1120,7 @@ async function saveSitio() {
   const rec = prev ? { ...prev } : { id: uid('W'), folio: folio('SIT'), supervisor: S.me.nombre, creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
   Object.assign(rec, {
     fecha: SF.fecha, hora: SF.hora, planta: SF.planta, actividad: canonical('actividad', SF.actividad), empresa: canonical('empresa', SF.empresa), responsable: canonical('responsable', SF.responsable),
-    tiempo_cierre: SQ.filter(q => isBad(q, SF.ans[q.k])).map(q => `${q.n}: ${SF.dias[q.k]} días`).join(' | '), observaciones: SF.observaciones.trim(), firma_responsable: fR, firma_supervisor: fS
+    tiempo_cierre: SQ.filter(q => isBad(q, SF.ans[q.k])).map(q => `${q.n}: ${SF.dias[q.k]}`).join(' | '), observaciones: SF.observaciones.trim(), firma_responsable: fR, firma_supervisor: fS
   });
   if (!editing) { const g = SF.geo || {}; Object.assign(rec, { lat: g.lat || '', lng: g.lng || '', precision_m: g.acc != null ? String(g.acc) : '', ubicacion_ts: g.ts || '', ubicacion_estado: g.estado || 'No disponible' }); }
   SQ.forEach(q => { rec[q.k] = SF.ans[q.k]; rec[q.k + '_obs'] = (SF.obs[q.k] || '').trim(); rec[q.k + '_foto'] = SF.foto[q.k] || ''; });
@@ -1091,7 +1132,7 @@ async function saveSitio() {
     await save('Hallazgos', {
       id: uid('H'), folio: folio('HAL'), inspeccion_id: rec.id, inspeccion_folio: rec.folio, fecha_deteccion: rec.fecha, planta: rec.planta,
       supervisor: rec.supervisor, trabajador: rec.responsable, empresa: rec.empresa, equipo: q.n, estado: 'No cumple (' + rec[q.k] + ')', descripcion: rec[q.k + '_obs'],
-      foto: rec[q.k + '_foto'], accion: 'Corregir la condición', responsable: rec.responsable, fecha_compromiso: addDays(rec.fecha, Number(SF.dias[q.k] || 7)),
+      foto: rec[q.k + '_foto'], accion: 'Corregir la condición', responsable: rec.responsable, prioridad: SF.dias[q.k], severidad: SF.dias[q.k] === 'Baja' ? 'Bajo' : SF.dias[q.k] === 'Media' ? 'Medio' : 'Alto', fecha_compromiso: plazo(rec.fecha, SF.dias[q.k]), hora: rec.hora,
       estatus: 'Abierto', fecha_cierre: '', nota_cierre: '', foto_cierre: '', verifico: '', fecha_verificacion: '', comentario_verificacion: '', creado_en: nowISO(), eliminado: '', origen: 'Sitio'
     }, { silent: true });
     nh++;
@@ -1112,9 +1153,9 @@ function renderHistSitios(tabs) {
     ${flBar('hists', all, 'fecha de la inspección')}
     <input class="search" id="sq" placeholder="Buscar por actividad, empresa, responsable, supervisor, folio…" value="${esc(S.sQuery || '')}">
     <p class="mut sm">${list.length} de ${all.length} inspección(es) de sitio</p>
-    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Actividad</th><th>Empresa</th><th>Responsable</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${isCoord() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Actividad</th><th>Empresa</th><th>Responsable</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${canView() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
       ${list.map(r => { const c = sCounts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-si="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.actividad)}</td><td>${esc(r.empresa)}</td><td>${esc(r.responsable)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
-        <td class="nowrap" title="Cumplen · No cumplen · N/A"><span class="mini rB">${c.ok}</span><span class="mini rM">${c.bad}</span><span class="mini rNA">${c.na}</span></td><td>${nh || '—'}</td>${isCoord() ? `<td><button class="btn sm pri" data-spdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
+        <td class="nowrap" title="Cumplen · No cumplen · N/A"><span class="mini rB">${c.ok}</span><span class="mini rM">${c.bad}</span><span class="mini rNA">${c.na}</span></td><td>${nh || '—'}</td>${canView() ? `<td><button class="btn sm pri" data-spdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
     </tbody></table></div>` : `<p class="empty">${all.length ? 'Ninguna inspección coincide con los filtros.' : 'Aún no hay inspecciones de sitio registradas.'}</p>`}
   </section>`;
   bindFl('hists', renderHistorial);
@@ -1128,19 +1169,20 @@ function openSitio(id) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Sitio de trabajo ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
     <dl class="kv"><dt>Actividad</dt><dd>${esc(r.actividad)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Responsable</dt><dd>${esc(r.responsable)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
-    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${r.tiempo_cierre.split(' | ').map(esc).join('<br>')}</dd>` : ''}${isCoord() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${r.tiempo_cierre.split(' | ').map(esc).join('<br>')}</dd>` : ''}${canView() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}<dt>Firma Resp. de planta</dt><dd>${r.firma_rp ? `${esc(r.firma_rp_nombre)} · ${fmtDT(r.firma_rp_fecha)}` : 'Pendiente'}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
     <ul class="ilist">${SQ.map((q, i) => { const a = r[q.k] || '—'; const cls = a === 'N/A' ? 'rNA' : isBad(q, a) ? 'rM' : 'rB'; return `<li><span class="mini ${cls}">${esc(a)}</span><span><b>${i + 1}.</b> ${esc(q.q)}${r[q.k + '_obs'] ? `<br><i class="mut">${esc(r[q.k + '_obs'])}</i>` : ''}${r[q.k + '_foto'] ? `<br><img src="${esc(photoSrc(r[q.k + '_foto']))}" alt="">` : ''}</span></li>`; }).join('')}</ul>
     ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
     ${(r.firma_responsable || r.firma_supervisor) ? `<h3>Firmas</h3><div class="pics">${r.firma_responsable ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_responsable))}" alt=""><figcaption>Responsable: ${esc(r.responsable)}</figcaption></figure>` : ''}${r.firma_supervisor ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_supervisor))}" alt=""><figcaption>Supervisor: ${esc(r.supervisor)}</figcaption></figure>` : ''}</div>` : ''}
-    <div class="acts">${isCoord() ? `<button class="btn pri" data-a="pdf">Informe PDF</button><button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>` : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
+    <div class="acts">${canView() ? '<button class="btn pri" data-a="pdf">Informe PDF</button>' : ''}${isRP() && !r.firma_rp ? '<button class="btn ok" data-a="firmar">Firmar de enterado</button>' : ''}${isCoord() ? '<button class="btn" data-a="edit">Editar</button><button class="btn danger" data-a="del">Eliminar</button>' : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
   $('#modal').onclick = e => {
     const oh = e.target.closest('[data-oh]'); if (oh) return openHallazgo(oh.dataset.oh);
     const a = e.target.closest('[data-a]'); if (!a) return;
     if (a.dataset.a === 'x') closeModal();
     if (a.dataset.a === 'pdf') informeSitio(r);
+    if (a.dataset.a === 'firmar') firmarDocs([{ t: 'Sitios', r }]);
     if (a.dataset.a === 'edit') {
       SF = { ...blankSitio(), id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, actividad: r.actividad, empresa: r.empresa, responsable: r.responsable, planta: r.planta, observaciones: r.observaciones, sfirma_r: r.firma_responsable || '', sfirma_s: r.firma_supervisor || '' };
-      const dias = {}; String(r.tiempo_cierre || '').split(' | ').forEach(p => { const m = p.match(/^(.*): (\d+) días$/); const q = m && SQ.find(x => x.n === m[1]); if (q) dias[q.k] = m[2]; });
+      const dias = {}; { const tc = parseTC(r); SQ.forEach(q => { if (tc[q.n]) dias[q.k] = tc[q.n]; }); }
       SQ.forEach(q => { if (r[q.k]) SF.ans[q.k] = r[q.k]; if (r[q.k + '_obs']) SF.obs[q.k] = r[q.k + '_obs']; if (r[q.k + '_foto']) SF.foto[q.k] = r[q.k + '_foto']; if (dias[q.k]) SF.dias[q.k] = dias[q.k]; });
       closeModal(); location.hash = '#sitio/captura'; render();
     }
@@ -1159,12 +1201,12 @@ function informeSitio(r) {
   const img = v => { const s = photoSrc(v); return s ? (s.startsWith('data:') ? s : abs(s)) : ''; };
   const hFoto = (v, cap) => v ? `<figure><img src="${esc(img(v))}" alt=""><figcaption>${cap}</figcaption></figure>` : '';
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === r.id);
-  const dias = {}; String(r.tiempo_cierre || '').split(' | ').forEach(p => { const m = p.match(/^(.*): (\d+) días$/); const q = m && SQ.find(x => x.n === m[1]); if (q) dias[q.k] = m[2]; });
+  const dias = {}; { const tc = parseTC(r); SQ.forEach(q => { if (tc[q.n]) dias[q.k] = tc[q.n]; }); }
   const c = sCounts(r);
   const rows = SQ.map((q, i) => {
     const a = r[q.k];
     const cell = x => { const on = a === x; const cls = !on ? '' : x === 'N/A' ? 'rN' : isBad(q, x) ? 'rM' : 'rB'; return `<td class="rt ${cls}">${on ? `<span>${x}</span>` : x}</td>`; };
-    const ob = [isBad(q, a) ? 'NO CUMPLE' : '', r[q.k + '_obs'], isBad(q, a) && dias[q.k] ? `Cierre estimado: ${dias[q.k]} días` : ''].filter(Boolean).join(' · ');
+    const ob = [isBad(q, a) ? 'NO CUMPLE' : '', r[q.k + '_obs'], isBad(q, a) ? tcTxt(dias[q.k]) : ''].filter(Boolean).join(' · ');
     return `<tr><td class="no">${i + 1}</td><td class="pq">${esc(q.q)}</td>${cell('Sí')}${cell('No')}${cell('N/A')}<td class="ob">${esc(ob)}</td></tr>`;
   }).join('');
   const fotos = SQ.map((q, i) => r[q.k + '_foto'] ? hFoto(r[q.k + '_foto'], `<b>${i + 1}. ${esc(q.n)}</b> — ${esc(r[q.k] || '')}${isBad(q, r[q.k]) ? ' <span class="nc">(no cumple)</span>' : ''}${r[q.k + '_obs'] ? '<br>' + esc(r[q.k + '_obs']) : ''}`) : '').join('');
@@ -1189,6 +1231,7 @@ table.t td.pq{text-align:left}.t td.rt{width:40px}.t td.rt span{width:auto;min-w
   <div>${r.firma_responsable ? `<img src="${esc(img(r.firma_responsable))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Nombre y firma del responsable de la actividad o técnico a cargo</div><div class="nm">${esc(r.responsable)}</div></div>
   <div>${r.firma_supervisor ? `<img src="${esc(img(r.firma_supervisor))}" alt="">` : '<div style="height:70px"></div>'}<div class="ln">Supervisor que realiza la inspección</div><div class="nm">${esc(r.supervisor)}</div></div>
  </div>
+ <div class="rpwrap">${rpSigHtml(r, img)}</div>
  <div class="meta"><span>Ubicación del equipo: ${r.lat && r.lng ? `${esc(r.lat)}, ${esc(r.lng)}${r.precision_m ? ' (±' + esc(r.precision_m) + ' m)' : ''}` : esc(r.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
  ${fotos ? `<div class="ev pb"><h2>Evidencia fotográfica · ${esc(r.folio)}</h2>${fotos}</div>` : ''}
  ${annex}
@@ -1247,22 +1290,607 @@ function renderReportesSitio() {
   $('#xP').onclick = () => window.print();
 }
 
+/* =====================================================================
+   OBSERVACIÓN HSE · MITIGACIÓN DE RIESGOS CRÍTICOS · FIRMAS DEL RESPONSABLE DE PLANTA
+   ===================================================================== */
+const isRP = () => S.me && S.me.rol === 'responsable';
+const canView = () => isCoord() || isRP();
+const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor', responsable: 'Responsable de planta' };
+const RP_CARGO = 'Responsable de Operación y Mantenimiento · PSFV Solem 1 y Solem 2';
+const rpNombre = () => (live('Usuarios').find(u => u.rol === 'responsable' && u.activo !== 'No') || {}).nombre || 'Ing. Leonardo Guzmán';
+const fmtDT = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : `${fmtD(ymd(d))} ${hm(d)}`; };
+
+// Tipos de peligro: los 16 del formato + los propios de una planta fotovoltaica
+const PEL_FORMATO = ['Orden y limpieza', 'Estrobado', 'EPP', 'Herramientas', 'Protección anticaída', 'Equipo', 'Excavaciones', 'Incendio', 'Andamios', 'Escaleras', 'Espacio confinado', 'Permiso/proced.', 'Posición del cuerpo', 'Manejo de materiales', 'Com. de peligros', 'Trabajo en caliente'];
+const PEL_PSFV = ['Riesgo eléctrico (BT/MT/AT)', 'Energías peligrosas / LOTO', 'Trabajo en alturas', 'Izaje y maniobras', 'Vehículos y maquinaria', 'Estrés térmico / exposición solar', 'Fauna nociva (víboras, alacranes, abejas)', 'Sustancias químicas / derrames', 'Ruido / polvo', 'Señalización y delimitación', 'Clima severo (tormenta eléctrica, viento)', 'Otro'];
+const TIPOS_OBS = ['Acto inseguro', 'Condición insegura', 'Observación positiva'];
+const DISCIPLINAS = ['Eléctrica', 'Mecánica', 'Civil', 'Limpieza de módulos', 'Control de vegetación', 'Operación', 'Mantenimiento', 'Seguridad física', 'Almacén / logística'];
+const MRC_CONDS = ['El riesgo significativo fue eliminado o controlado', 'Se implementaron las acciones requeridas', 'Existe evidencia suficiente de su atención', 'El Operador verificó que existen condiciones adecuadas para continuar los trabajos'];
+const TOOL_ITEMS = ['Caja de herramientas ordenada y limpia', 'Herramientas completas', 'Estado de herramienta mecánica', 'Estado de herramienta eléctrica con aislamiento', 'Multímetro'];
+const ELEC_ITEMS = ['Guantes Clase 0 (3 capas)', 'Tapete / banqueta', 'Casco con careta anti arco eléctrico', 'Estado de herramienta eléctrica con aislamiento', 'Multímetro'];
+const SITIO_PEL = { p1: ['Permiso/proced.'], p2: ['Permiso/proced.'], p3: ['Permiso/proced.'], p4: ['Estrés térmico / exposición solar'], p5: ['Com. de peligros'], p6: [], p7: [], p8: ['Riesgo eléctrico (BT/MT/AT)', 'Energías peligrosas / LOTO'], p9: ['Energías peligrosas / LOTO'], p10: ['Permiso/proced.'], p11: ['Herramientas'] };
+
+const origenH = h => h.origen === 'Manual' ? 'manual' : isSitioH(h) ? 'sitio' : 'epp';
+const ORIGEN_TXT = { epp: 'Inspección de EPP', sitio: 'Inspección de sitio de trabajo', manual: 'Captura directa' };
+const splitL = v => String(v || '').split('|').map(x => x.trim()).filter(Boolean);
+function prioPill(h) { const p = h.prioridad; if (!isPrio(p)) return ''; return `<span class="pill pr-${p === 'Crítico' ? 'C' : p[0]}">${p === 'Crítico' ? 'Riesgo crítico' : 'Prioridad ' + p}</span>`; }
+
+// Vista normalizada de cualquier hallazgo como Observación HSE (los de EPP y sitios se completan con su inspección)
+function obsView(h) {
+  const o = origenH(h);
+  const sevOf = p => p === 'Baja' ? 'Bajo' : p === 'Media' ? 'Medio' : p ? 'Alto' : '';
+  if (o === 'manual') return {
+    o, compania: h.empresa, nombre: h.trabajador, supervisor: h.supervisor, disciplina: h.disciplina, fecha: h.fecha_deteccion, hora: h.hora,
+    ubicacion: [h.planta, h.ubicacion].filter(Boolean).join(' · '), casi: h.casi_incidente || 'No', tipo: h.tipo_obs, peligros: splitL(h.peligros), otro: h.peligro_otro,
+    descripcion: h.descripcion, corregido: h.corregido || 'No', acciones: h.acciones_tomadas, compromiso: h.compromiso, severidad: h.severidad || sevOf(h.prioridad),
+    firmaSup: h.firma_supervisor, firmaTrab: h.firma_trabajador, ref: 'Captura directa'
+  };
+  if (o === 'sitio') {
+    const r = S.Sitios.find(x => x.id === h.inspeccion_id) || {}; const q = SQ.find(x => x.n === h.equipo) || {};
+    return {
+      o, compania: h.empresa, nombre: h.trabajador, supervisor: h.supervisor, disciplina: r.actividad || '', fecha: h.fecha_deteccion, hora: h.hora || r.hora || '',
+      ubicacion: h.planta, casi: 'No', tipo: (q.k === 'p7' || q.k === 'p11') ? 'Acto inseguro' : 'Condición insegura', peligros: SITIO_PEL[q.k] || [], otro: '',
+      descripcion: `${h.equipo}: ${h.descripcion || ''}`, corregido: 'No', acciones: h.accion, compromiso: '', severidad: h.severidad || sevOf(h.prioridad),
+      firmaSup: h.firma_supervisor || r.firma_supervisor, firmaTrab: h.firma_trabajador || r.firma_responsable, ref: `Inspección de sitio de trabajo ${h.inspeccion_folio}`
+    };
+  }
+  const r = S.Inspecciones.find(x => x.id === h.inspeccion_id) || {};
+  const pel = TOOL_ITEMS.includes(h.equipo) ? ['Herramientas'] : ['EPP'];
+  if (ELEC_ITEMS.includes(h.equipo)) pel.push('Riesgo eléctrico (BT/MT/AT)');
+  if (/LOTO/.test(h.equipo)) pel.push('Energías peligrosas / LOTO');
+  return {
+    o, compania: h.empresa, nombre: h.trabajador, supervisor: h.supervisor, disciplina: r.puesto || '', fecha: h.fecha_deteccion, hora: h.hora || r.hora || '',
+    ubicacion: h.planta, casi: 'No', tipo: 'Condición insegura', peligros: pel, otro: '',
+    descripcion: `${h.equipo} en mal estado: ${h.descripcion || ''}`, corregido: 'No', acciones: h.accion, compromiso: '', severidad: h.severidad || sevOf(h.prioridad),
+    firmaSup: h.firma_supervisor || r.firma_supervisor, firmaTrab: h.firma_trabajador || r.firma_trabajador, ref: `Inspección de EPP ${h.inspeccion_folio}`
+  };
+}
+
+/* ---------- controles comunes ---------- */
+const segBtns = (attr, key, opts, cur, cls = '') => `<div class="seg ${cls}">${opts.map(o => `<button type="button" class="chip ${cur === o ? 'on' : ''}" data-${attr}="${key}" data-v="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
+function pelGrid(attr, sel) {
+  const b = p => `<button type="button" class="pchk ${sel.includes(p) ? 'on' : ''}" data-${attr}="${esc(p)}"><span class="bx">${sel.includes(p) ? '✓' : ''}</span>${esc(p)}</button>`;
+  return `<div class="pgrid">${PEL_FORMATO.map(b).join('')}</div><div class="mut sm" style="margin:8px 0 4px">Peligros propios de la planta fotovoltaica</div><div class="pgrid">${PEL_PSFV.map(b).join('')}</div>`;
+}
+function sigBox(k, title, who, val, required) {
+  return `<div class="sig" id="box_${k}"><div class="sighd"><b>${title}${required ? '' : ' <span class="mut sm">(opcional)</span>'}</b><button class="btn sm" data-xclr="${k}">Borrar</button></div>
+    <div class="sigpad"><canvas id="cv_${k}"></canvas>${val ? `<img src="${esc(val.startsWith('data:') ? val : photoSrc(val))}" alt="Firma guardada">` : '<span class="sighint">Firme aquí con el dedo</span>'}</div>
+    <div class="signame" id="nm_${k}">${esc(who)}</div></div>`;
+}
+function fotoBtn(attr, key, val, label) {
+  return `<div class="fotorow" id="fw_${key}">${val ? `<img src="${esc(photoSrc(val))}" alt=""><button type="button" class="btn sm" data-${attr}="${key}">Cambiar foto</button>` : `<button type="button" class="btn sm cam req" data-${attr}="${key}">📷 ${label}</button>`}</div>`;
+}
+const sigRef = async v => v && v.startsWith('data:') ? savePhoto(v) : v;
+function markErrs(errs) {
+  $$('.bad').forEach(x => x.classList.remove('bad'));
+  if (!errs.length) return false;
+  errs.forEach(([s]) => { const el = $(s); if (el) (el.closest('.item,.sig,label,.blk') || el).classList.add('bad'); });
+  const first = $(errs[0][0]); if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast(errs[0][1] + (errs.length > 1 ? ` (y ${errs.length - 1} más)` : ''), true);
+  return true;
+}
+
+/* ---------- inicio con los 4 módulos ---------- */
+function renderInicio() {
+  const hoy = today();
+  const st = mod => { const s = hallStats(modH(mod)); return `hallazgos abiertos: <b>${s.pend + s.vencidos}</b>${s.vencidos ? ` · <em>${s.vencidos} vencido(s)</em>` : ''}`; };
+  const draft = k => { const d = ls.get(k, null); return d && Object.values(d).some(v => typeof v === 'string' && v && !/^\d{4}-|^\d{2}:/.test(v) && v !== 'Solem 1' && v !== 'Solem 2'); };
+  const mrcOpen = live('Mitigaciones').filter(m => m.estatus !== 'Cerrada').length;
+  const card = (href, ico, title, desc, small, d) => `<a class="pcard" href="${isRP() ? href.replace(/\/(nueva|captura|nuevaobs)$/, '/hallazgos').replace('/nuevamrc', '/mitigaciones') : href}"><span class="pic">${ico}</span><b>${title}</b><span>${desc}</span><small>${small}${d ? ' · <em>captura sin terminar</em>' : ''}</small></a>`;
+  const pend = pendientesFirma().length;
+  $('#main').innerHTML = `<section class="view inicio">
+    ${isRP() ? `<a class="pcard sign" href="#firmas/pendientes"><span class="pic">✍️</span><b>Documentos por firmar: ${pend}</b><span>Revisa y firma de enterado las inspecciones, observaciones y mitigaciones.</span>${S.me.firma ? '' : '<small><em>Primero registra tu firma en "Mi firma"</em></small>'}</a>` : ''}
+    <h2>¿Qué vas a registrar?</h2>
+    <div class="pick">
+      ${card('#epp/nueva', '🦺', 'Inspección de EPP', 'Equipo de protección personal y herramientas del trabajador', `${live('Inspecciones').filter(r => r.fecha === hoy).length} hoy · ${st('epp')}`, draft('epp_draft'))}
+      ${card('#sitio/captura', '🏗️', 'Inspección de sitio de trabajo', 'Permiso de trabajo, condiciones y actos inseguros, LOTO, comunicación…', `${live('Sitios').filter(r => r.fecha === hoy).length} hoy · ${st('sitio')}`, draft('epp_draft_sitio'))}
+      ${card('#obs/nuevaobs', '👁️', 'Observación HSE', 'Riesgos no significativos · incluye todos los hallazgos de EPP y sitios', `${st('obs').replace('hallazgos abiertos', 'abiertas')}`, draft('epp_draft_obs'))}
+      ${card('#mrc/nuevamrc', '⛔', 'Mitigación de riesgos críticos', 'Riesgos significativos · control inmediato y reanudación verificada', `<b>${mrcOpen}</b> abierta(s)`, draft('epp_draft_mrc'))}
+    </div>
+    ${isCoord() && pend ? `<p class="mut sm" style="margin-top:14px">${pend} documento(s) pendientes de firma del Responsable de planta.</p>` : ''}
+  </section>`;
+}
+
+/* ---------- OBSERVACIÓN HSE: captura directa ---------- */
+let OF = null;
+function blankObs() { const d = new Date(); return { fecha: ymd(d), hora: hm(d), planta: ls.get('epp_planta', 'Solem 1'), ubicacion: '', compania: '', nombre: '', disciplina: '', casi: 'No', tipo: '', peligros: [], otro: '', descripcion: '', foto: '', corregido: '', acciones: '', foto2: '', compromiso: '', severidad: '', prioridad: '', accion: '', responsable: '', ofirma_s: '', ofirma_t: '', geo: null }; }
+function saveObsDraft() { if (OF) ls.set('epp_draft_obs', OF); }
+function renderObs() {
+  if (!OF) OF = ls.get('epp_draft_obs', null) || blankObs();
+  OF = Object.assign(blankObs(), OF); if (!Array.isArray(OF.peligros)) OF.peligros = [];
+  const pos = OF.tipo === 'Observación positiva', corr = OF.corregido === 'Sí';
+  $('#main').innerHTML = `<section class="view form">
+    <h2 class="ftitle">Observación HSE</h2>
+    <p class="legend">Para riesgos <b>no significativos</b> (6.4.1). Si la condición requiere <b>suspender la actividad</b>, registra una <a href="#mrc/nuevamrc">Mitigación de riesgo crítico</a>.</p>
+    <div class="sec"><div class="sechd"><h2>Identificación</h2></div><div class="grid">
+      <label class="f">Compañía<span class="cwrap"><input id="oComp" value="${esc(OF.compania)}" autocomplete="off"></span></label>
+      <label class="f">Nombre (trabajador observado)<span class="cwrap"><input id="oNom" value="${esc(OF.nombre)}" autocomplete="off"></span></label>
+      <label class="f">Disciplina<span class="cwrap"><input id="oDisc" value="${esc(OF.disciplina)}" autocomplete="off"></span></label>
+      <label class="f">Supervisor<input value="${esc(S.me.nombre)}" readonly></label>
+      <label class="f">Fecha<input type="date" id="oFecha" value="${esc(OF.fecha)}"></label>
+      <label class="f">Hora<input type="time" id="oHora" value="${esc(OF.hora)}"></label>
+      <label class="f">Planta<select id="oPlanta">${PLANTAS.map(p => `<option ${p === OF.planta ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f">Ubicación (área, bloque, inversor…)<span class="cwrap"><input id="oUbi" value="${esc(OF.ubicacion)}" autocomplete="off"></span></label>
+    </div></div>
+    <div class="sec blk" id="bTipo"><div class="sechd"><h2>Descripción del peligro</h2></div>
+      <div class="f">¿Fue un casi incidente (near miss)?${segBtns('oseg', 'casi', ['Sí', 'No'], OF.casi)}</div>
+      <div class="f">Marque solo lo que observó${segBtns('oseg', 'tipo', TIPOS_OBS, OF.tipo, 'wide')}</div>
+    </div>
+    <div class="sec blk" id="bPel"><div class="sechd"><h2>Tipo de peligro</h2></div>${pelGrid('opel', OF.peligros)}
+      ${OF.peligros.includes('Otro') ? `<label class="f">¿Cuál otro?<input id="oOtro" value="${esc(OF.otro)}"></label>` : ''}</div>
+    <div class="sec">
+      <label class="f">Descripción breve del peligro<textarea id="oDesc" rows="3">${esc(OF.descripcion)}</textarea></label>
+      <div class="f blk" id="bFoto">Foto de evidencia${fotoBtn('ofoto', 'foto', OF.foto, 'Tomar foto (obligatoria)')}</div>
+    </div>
+    ${pos ? '' : `<div class="sec blk" id="bCorr"><div class="sechd"><h2>Acción correctiva / sugerencias</h2></div>
+      <div class="f">¿Pudo corregir el problema en el mismo momento?${segBtns('oseg', 'corregido', ['Sí', 'No'], OF.corregido)}</div>
+      ${corr ? `<label class="f">¿Qué acciones se tomaron? (indique cómo)<textarea id="oAcc" rows="2">${esc(OF.acciones)}</textarea></label><div class="f">Foto después de corregir (opcional)${fotoBtn('ofoto', 'foto2', OF.foto2, 'Tomar foto')}</div>`
+      : `<label class="f">Acción correctiva a realizar<input id="oAccion" value="${esc(OF.accion)}"></label><label class="f">Responsable de la acción<span class="cwrap"><input id="oResp" value="${esc(OF.responsable)}" autocomplete="off"></span></label>`}
+    </div>`}
+    <div class="sec"><label class="f">Compromiso de mejora del trabajador<textarea id="oComp2" rows="2">${esc(OF.compromiso)}</textarea></label></div>
+    ${pos ? '' : `<div class="sec blk" id="bSev"><div class="sechd"><h2>Severidad potencial del daño</h2></div>${segBtns('oseg', 'severidad', ['Alto', 'Medio', 'Bajo'], OF.severidad)}</div>
+    <div class="sec blk" id="bPrio"><div class="sechd"><h2>Prioridad de atención (6.4.1 y 6.5)</h2></div>
+      ${segBtns('oseg', 'prioridad', ['Alta', 'Media', 'Baja'], OF.prioridad, 'wide')}
+      <p class="mut sm">${OF.prioridad ? `${PRIO_DESC[OF.prioridad]} · fecha compromiso: <b>${fmtD(plazo(OF.fecha, OF.prioridad))}</b>` : 'Alta: inmediato · Media: máximo 10 días hábiles · Baja: máximo 30 días naturales.'}</p></div>`}
+    <div class="sec firmas"><div class="sechd"><h2>Firmas</h2></div>
+      ${sigBox('ofirma_s', 'Supervisor de Seguridad', S.me.nombre, OF.ofirma_s, true)}
+      ${sigBox('ofirma_t', 'Trabajador', OF.nombre || 'Trabajador', OF.ofirma_t, false)}
+      <p class="mut sm">El Responsable de planta (${esc(rpNombre())}) firma después desde su usuario.</p></div>
+  </section>
+  <div class="bar"><div class="wrap barin"><span id="summary">${pos ? 'Observación positiva: se registra como cerrada.' : corr ? 'Corregida en el momento: queda "Por verificar".' : 'Se registra como observación abierta con su plazo.'}</span><div class="row"><button class="btn" id="oClear">Limpiar</button><button class="btn pri" id="oSave">Guardar observación</button></div></div></div>`;
+  bindObs();
+}
+function bindObs() {
+  const b = (id, key, after) => { const el = $(id); if (el) el.oninput = () => { OF[key] = el.value; if (after) after(); saveObsDraft(); }; };
+  b('#oComp', 'compania'); b('#oNom', 'nombre', () => { $('#nm_ofirma_t').textContent = OF.nombre || 'Trabajador'; }); b('#oDisc', 'disciplina'); b('#oUbi', 'ubicacion');
+  b('#oFecha', 'fecha'); b('#oHora', 'hora'); b('#oDesc', 'descripcion'); b('#oAcc', 'acciones'); b('#oAccion', 'accion'); b('#oResp', 'responsable'); b('#oComp2', 'compromiso'); b('#oOtro', 'otro');
+  $('#oPlanta').onchange = e => { OF.planta = e.target.value; ls.set('epp_planta', OF.planta); saveObsDraft(); };
+  combo('#oComp', 'empresa'); combo('#oDisc', 'disciplina'); combo('#oUbi', 'ubicacion'); if ($('#oResp')) combo('#oResp', 'responsable');
+  combo('#oNom', 'trabajador', v => {
+    const last = live('Inspecciones').concat(live('Hallazgos')).filter(r => norm(r.trabajador) === norm(v)).sort((a, b) => String(b.creado_en).localeCompare(a.creado_en))[0];
+    if (last && !OF.compania) { OF.compania = last.empresa; $('#oComp').value = last.empresa; }
+    if (last && !OF.disciplina && last.puesto) { OF.disciplina = last.puesto; $('#oDisc').value = last.puesto; }
+    $('#nm_ofirma_t').textContent = v; saveObsDraft();
+  });
+  $('#main').onclick = async e => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.oseg) { const k = t.dataset.oseg; OF[k] = OF[k] === t.dataset.v && k !== 'casi' ? '' : t.dataset.v; saveObsDraft(); return renderObsKeep(); }
+    if (t.dataset.opel) { const p = t.dataset.opel; OF.peligros = OF.peligros.includes(p) ? OF.peligros.filter(x => x !== p) : OF.peligros.concat(p); saveObsDraft(); return renderObsKeep(); }
+    if (t.dataset.ofoto) { const k = t.dataset.ofoto; const url = await takePhoto([`Observación HSE — ${OF.tipo || 'evidencia'}${k === 'foto2' ? ' (después)' : ''}`, [fmtD(OF.fecha) + ' ' + hm(new Date()), OF.planta, OF.ubicacion].filter(Boolean).join(' · ')]); if (url) { OF[k] = await savePhoto(url); saveObsDraft(); renderObsKeep(); } return; }
+    if (t.dataset.xclr) { const k = t.dataset.xclr; OF[k] = ''; $('#box_' + k).querySelector('img')?.remove(); const c = $('#cv_' + k); c.getContext('2d').clearRect(0, 0, c.width, c.height); saveObsDraft(); }
+  };
+  ['ofirma_s', 'ofirma_t'].forEach(k => sigPad(k, () => OF, saveObsDraft));
+  if (!OF.geo) getGeo().then(g => { if (OF) OF.geo = g; });
+  $('#oSave').onclick = saveObs;
+  $('#oClear').onclick = () => confirmBox('¿Limpiar el formulario? Se perderá lo capturado.', 'Limpiar', () => { OF = blankObs(); ls.del('epp_draft_obs'); renderObs(); });
+}
+function renderObsKeep() { const y = window.scrollY; renderObs(); window.scrollTo(0, y); }
+async function saveObs() {
+  const pos = OF.tipo === 'Observación positiva', corr = OF.corregido === 'Sí', errs = [];
+  if (!OF.compania.trim()) errs.push(['#oComp', 'Falta la compañía']);
+  if (!pos && !OF.nombre.trim()) errs.push(['#oNom', 'Falta el nombre del trabajador observado']);
+  if (!OF.fecha) errs.push(['#oFecha', 'Falta la fecha']);
+  if (!OF.ubicacion.trim()) errs.push(['#oUbi', 'Falta la ubicación']);
+  if (!OF.tipo) errs.push(['#bTipo', 'Marca si es acto inseguro, condición insegura u observación positiva']);
+  if (!OF.peligros.length) errs.push(['#bPel', 'Marca al menos un tipo de peligro']);
+  if (OF.peligros.includes('Otro') && !OF.otro.trim()) errs.push(['#bPel', 'Escribe cuál es el otro peligro']);
+  if (!OF.descripcion.trim()) errs.push(['#oDesc', 'Falta la descripción breve del peligro']);
+  if (!OF.foto) errs.push(['#bFoto', 'Falta la foto de evidencia']);
+  if (!pos) {
+    if (!OF.corregido) errs.push(['#bCorr', 'Indica si se pudo corregir en el momento']);
+    if (corr && !OF.acciones.trim()) errs.push(['#oAcc', 'Describe qué acciones se tomaron']);
+    if (OF.corregido === 'No' && !OF.accion.trim()) errs.push(['#oAccion', 'Falta la acción correctiva a realizar']);
+    if (OF.corregido === 'No' && !OF.responsable.trim()) errs.push(['#oResp', 'Falta el responsable de la acción']);
+    if (!OF.severidad) errs.push(['#bSev', 'Elige la severidad potencial del daño']);
+    if (!OF.prioridad) errs.push(['#bPrio', 'Elige la prioridad de atención']);
+  }
+  if (!OF.ofirma_s) errs.push(['#box_ofirma_s', 'Falta la firma del supervisor de seguridad']);
+  if (markErrs(errs)) return;
+  $('#oSave').disabled = true;
+  if (!OF.geo || OF.geo.estado !== 'OK') OF.geo = await getGeo(8000);
+  const g = OF.geo || {};
+  const titulo = `${OF.tipo}${OF.peligros.length ? ' · ' + (OF.peligros[0] === 'Otro' ? OF.otro : OF.peligros[0]) : ''}`;
+  const h = {
+    id: uid('H'), folio: folio('OBS'), inspeccion_id: '', inspeccion_folio: '', fecha_deteccion: OF.fecha, hora: OF.hora, planta: OF.planta, ubicacion: OF.ubicacion.trim(),
+    supervisor: S.me.nombre, trabajador: canonical('trabajador', OF.nombre), empresa: canonical('empresa', OF.compania), disciplina: canonical('disciplina', OF.disciplina),
+    equipo: titulo, estado: OF.tipo, descripcion: OF.descripcion.trim(), foto: OF.foto,
+    casi_incidente: OF.casi, tipo_obs: OF.tipo, peligros: OF.peligros.join(' | '), peligro_otro: OF.otro.trim(), corregido: pos ? '' : OF.corregido,
+    acciones_tomadas: corr ? OF.acciones.trim() : '', compromiso: OF.compromiso.trim(), severidad: pos ? '' : OF.severidad, prioridad: pos ? '' : OF.prioridad,
+    accion: pos ? 'Reconocimiento' : corr ? 'Corregido en el momento' : OF.accion.trim(), responsable: pos ? '' : corr ? OF.nombre.trim() : canonical('responsable', OF.responsable),
+    fecha_compromiso: pos ? OF.fecha : plazo(OF.fecha, OF.prioridad),
+    estatus: pos ? 'Cerrado' : corr ? 'Por verificar' : 'Abierto', fecha_cierre: corr ? OF.fecha : '', nota_cierre: corr ? OF.acciones.trim() : '', foto_cierre: corr ? OF.foto2 : '',
+    verifico: '', fecha_verificacion: pos ? OF.fecha : '', comentario_verificacion: pos ? 'Observación positiva' : '',
+    firma_supervisor: await sigRef(OF.ofirma_s), firma_trabajador: await sigRef(OF.ofirma_t), lat: g.lat || '', lng: g.lng || '',
+    creado_en: nowISO(), eliminado: '', origen: 'Manual'
+  };
+  await save('Hallazgos', h, { silent: true });
+  if (corr) await addSeg(h, 'Corregido en el momento: ' + h.acciones_tomadas, 'Por verificar', OF.foto2);
+  OF = blankObs(); ls.del('epp_draft_obs');
+  $('#oSave').disabled = false;
+  toast(`Observación ${h.folio} guardada${navigator.onLine ? '' : ' · se enviará al tener señal'}`);
+  location.hash = '#obs/hallazgos'; render(); queueSync(300);
+}
+
+/* ---------- PDF: Formato de Observación HSE ---------- */
+function informeObs(h) {
+  const v = obsView(h);
+  const abs = u => new URL(u, location.href).href;
+  const img = x => { const s = photoSrc(x); return s ? (s.startsWith('data:') ? s : abs(s)) : ''; };
+  const hFoto = (x, cap) => x ? `<figure><img src="${esc(img(x))}" alt=""><figcaption>${cap}</figcaption></figure>` : '';
+  const X = on => `<td class="x">${on ? 'X' : ''}</td>`;
+  const pelRows = list => { let out = ''; for (let i = 0; i < list.length; i += 2) out += `<tr><td class="pl">${esc(list[i].toUpperCase())}</td>${X(v.peligros.includes(list[i]))}<td class="pl">${list[i + 1] ? esc(list[i + 1].toUpperCase()) : ''}</td>${list[i + 1] ? X(v.peligros.includes(list[i + 1])) : '<td></td>'}</tr>`; return out; };
+  const mrc = live('Mitigaciones').find(m => m.hallazgo_id === h.id);
+  const sig = (val, label, nm) => `<div>${val ? `<img src="${esc(img(val))}" alt="">` : '<div style="height:60px"></div>'}<div class="ln">${label}</div><div class="nm">${esc(nm || '')}</div></div>`;
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Observación HSE ${esc(h.folio)}</title>
+<style>${REPORT_CSS}
+.of{width:100%;border-collapse:collapse;margin-top:10px;font-size:11.5px}.of td,.of th{border:1px solid #222;padding:3px 6px;vertical-align:top}
+.of th.bar{background:#bfbfbf;text-align:center;font-weight:700;text-transform:uppercase}.of th.sub{background:#e3e3e3;text-align:center;font-weight:700}
+.of td.k{width:22%;font-weight:600}.of td.x{width:7%;text-align:center;font-weight:700;color:#be1e37}.of td.pl{font-weight:700;width:36%}
+.of td.txt{height:46px;white-space:pre-wrap}.of .add{background:#fff6f7}.tag2{font-size:9.5px;color:#be1e37;font-weight:700}
+.sigs3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:26px;margin-top:26px;text-align:center;align-items:end}.sigs3 img{height:60px;max-width:100%;object-fit:contain}.sigs3 .ln{border-top:1px solid #222;padding-top:3px;font-size:11px}.sigs3 .nm{font-size:10px;color:#444}
+</style></head><body>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="page">
+ <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz"><h1>FORMATO DE<br>OBSERVACIÓN HSE</h1><div class="folio">Folio ${esc(h.folio)}<br>${esc(ORIGEN_TXT[v.o])}</div></div>
+ <table class="of"><tr><th class="bar" colspan="4">Identificación</th></tr>
+  <tr><td class="k">Compañía:</td><td colspan="3">${esc(v.compania)}</td></tr>
+  <tr><td class="k">Nombre:</td><td colspan="3">${esc(v.nombre)}</td></tr>
+  <tr><td class="k">Supervisor:</td><td colspan="3">${esc(v.supervisor)}</td></tr>
+  <tr><td class="k">Disciplina:</td><td colspan="3">${esc(v.disciplina)}</td></tr>
+  <tr><td class="k">Fecha:</td><td>${fmtD(v.fecha)}</td><td class="k">Hora:</td><td>${esc(v.hora)}</td></tr>
+  <tr><td class="k">Ubicación:</td><td colspan="3">${esc(v.ubicacion)}</td></tr>
+  <tr class="add"><td class="k">Origen:</td><td colspan="3">${esc(v.ref)}</td></tr></table>
+ <table class="of"><tr><th class="bar" colspan="4">Descripción del peligro</th></tr><tr><th class="sub" colspan="4">Marque solo el peligro que observó</th></tr>
+  <tr><td class="pl">CASI INCIDENTE (NEAR MISS)</td><td>SÍ ${v.casi === 'Sí' ? '<b class="tag2">X</b>' : ''}</td><td>NO ${v.casi !== 'Sí' ? '<b class="tag2">X</b>' : ''}</td><td></td></tr>
+  <tr><td class="pl">ACTO INSEGURO</td>${X(v.tipo === 'Acto inseguro')}<td class="pl">CONDICIÓN INSEGURA</td>${X(v.tipo === 'Condición insegura')}</tr>
+  <tr><td class="pl">OBSERVACIÓN POSITIVA</td>${X(v.tipo === 'Observación positiva')}<td colspan="2"></td></tr></table>
+ <table class="of"><tr><th class="bar" colspan="4">Tipo de peligro</th></tr>${pelRows(PEL_FORMATO)}
+  <tr><th class="sub add" colspan="4">Peligros propios de la planta fotovoltaica <span class="tag2">(agregado)</span></th></tr>${pelRows(PEL_PSFV)}
+  ${v.otro ? `<tr><td class="k">Otro:</td><td colspan="3">${esc(v.otro)}</td></tr>` : ''}
+  <tr><td colspan="4"><b>DESCRIPCIÓN BREVE DEL PELIGRO:</b><div class="txt" style="min-height:40px;white-space:pre-wrap">${esc(v.descripcion)}</div></td></tr></table>
+ <table class="of"><tr><th class="bar" colspan="4">Acción correctiva / sugerencias</th></tr>
+  <tr><td class="pl" style="font-weight:400">PUDO CORREGIR EL PROBLEMA EN EL MISMO MOMENTO (INDIQUE CÓMO):</td><td>SÍ ${v.corregido === 'Sí' ? '<b class="tag2">X</b>' : ''}</td><td>NO ${v.corregido !== 'Sí' && v.tipo !== 'Observación positiva' ? '<b class="tag2">X</b>' : ''}</td><td></td></tr>
+  <tr><td colspan="4"><b>QUÉ ACCIONES SE TOMARON:</b><div style="min-height:34px;white-space:pre-wrap">${esc(v.acciones || '')}${h.nota_cierre && h.nota_cierre !== v.acciones ? `\nAtención: ${esc(h.nota_cierre)}` : ''}</div></td></tr>
+  <tr><th class="bar" colspan="4">Compromiso de mejora del trabajador</th></tr><tr><td colspan="4" class="txt">${esc(v.compromiso || '')}</td></tr>
+  <tr><th class="bar" colspan="4">Severidad potencial del daño</th></tr>
+  <tr><td>ALTO ${v.severidad === 'Alto' ? '<b class="tag2">X</b>' : ''}</td><td>MEDIO ${v.severidad === 'Medio' ? '<b class="tag2">X</b>' : ''}</td><td>BAJO ${v.severidad === 'Bajo' ? '<b class="tag2">X</b>' : ''}</td><td></td></tr>
+  <tr class="add"><th class="bar" colspan="4">Clasificación y plazo (procedimiento 6.4 y 6.5) <span class="tag2">(agregado)</span></th></tr>
+  <tr class="add"><td class="k">Clasificación:</td><td colspan="3">${h.prioridad === 'Crítico' || mrc ? `Mitigación de Riesgo Crítico${mrc ? ' · ' + esc(mrc.folio) : ''}` : v.tipo === 'Observación positiva' ? 'Observación positiva' : 'Observación HSE (riesgo no significativo)'}</td></tr>
+  <tr class="add"><td class="k">Prioridad:</td><td>${isPrio(h.prioridad) ? `${esc(h.prioridad)} · ${esc(PRIO_DESC[h.prioridad])}` : '—'}</td><td class="k">Fecha compromiso:</td><td>${fmtD(h.fecha_compromiso)}</td></tr>
+  <tr class="add"><td class="k">Acción definida:</td><td>${esc(h.accion)}</td><td class="k">Responsable:</td><td>${esc(h.responsable)}</td></tr></table>
+ <div class="ann"><h2>Evidencia, seguimiento y cierre</h2>${hBlockHtml(h, img, hFoto)}</div>
+ <div class="sigs3">${sig(v.firmaSup, 'Supervisor de Seguridad', v.supervisor)}${sig(v.firmaTrab, 'Trabajador', v.nombre)}${rpSigHtml(h, img, 'Responsable de planta')}</div>
+ <div class="meta"><span>${esc(RP_CARGO)}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
+</div></body></html>`;
+  openReport(html);
+}
+
+// Bloque de firma del Responsable de planta (va en los 4 formatos)
+function rpSigHtml(r, img, label = 'Responsable de planta') {
+  return `<div class="rpsig">${r.firma_rp ? `<img src="${esc(img(r.firma_rp))}" alt="">` : '<div class="pend">PENDIENTE DE FIRMA</div>'}<div class="ln">${label}<br><small>${esc(RP_CARGO)}</small></div><div class="nm">${esc(r.firma_rp_nombre || rpNombre())}${r.firma_rp_fecha ? ' · firmado ' + fmtDT(r.firma_rp_fecha) : ''}</div></div>`;
+}
+
+/* ---------- MITIGACIÓN DE RIESGOS CRÍTICOS ---------- */
+let MF = null;
+function blankMrc() { const d = new Date(); return { fecha: ymd(d), hora: hm(d), planta: ls.get('epp_planta', 'Solem 1'), ubicacion: '', trabajador: '', empresa: '', puesto: '', jefe_directo: '', tipo: '', peligros: [], otro: '', causa: '', faltas: '', suspendida: '', hora_suspension: '', controles: '', foto: '', compromiso: '', mfirma_s: '', mfirma_t: '', mfirma_j: '', hallazgo_id: '', hallazgo_folio: '', geo: null }; }
+function saveMrcDraft() { if (MF) ls.set('epp_draft_mrc', MF); }
+function mrcFromHallazgo(h) {
+  const v = obsView(h);
+  MF = Object.assign(blankMrc(), { hallazgo_id: h.id, hallazgo_folio: h.folio, trabajador: h.trabajador, empresa: h.empresa, planta: h.planta, ubicacion: h.ubicacion || '', puesto: v.disciplina, tipo: v.tipo === 'Acto inseguro' ? 'Acto inseguro' : 'Condición insegura', peligros: v.peligros.slice(), causa: v.descripcion, foto: h.foto });
+  saveMrcDraft(); closeModal(); location.hash = '#mrc/nuevamrc'; render();
+}
+function renderMrc() {
+  if (!MF) MF = ls.get('epp_draft_mrc', null) || blankMrc();
+  MF = Object.assign(blankMrc(), MF); if (!Array.isArray(MF.peligros)) MF.peligros = [];
+  $('#main').innerHTML = `<section class="view form">
+    ${MF.hallazgo_id ? `<div class="banner">Reclasificación del hallazgo <b>${esc(MF.hallazgo_folio)}</b> como riesgo significativo <button class="lnk" id="mUnlink">Quitar vínculo</button></div>` : ''}
+    <h2 class="ftitle">Mitigación de riesgos críticos</h2>
+    <p class="legend crit">Riesgo <b>significativo</b> (6.4.2): implementa controles de inmediato. Si no es posible mantener la actividad en condiciones seguras, <b>suspéndela</b>. Solo podrá reanudarse cuando el Operador verifique las condiciones.</p>
+    <div class="sec"><div class="grid">
+      <label class="f">Fecha<input type="date" id="mFecha" value="${esc(MF.fecha)}"></label>
+      <label class="f">Hora de identificación<input type="time" id="mHora" value="${esc(MF.hora)}"></label>
+      <label class="f">Nombre del trabajador(a)<span class="cwrap"><input id="mTrab" value="${esc(MF.trabajador)}" autocomplete="off"></span></label>
+      <label class="f">Empresa<span class="cwrap"><input id="mEmp" value="${esc(MF.empresa)}" autocomplete="off"></span></label>
+      <label class="f">Puesto<span class="cwrap"><input id="mPuesto" value="${esc(MF.puesto)}" autocomplete="off"></span></label>
+      <label class="f">Jefe directo<span class="cwrap"><input id="mJefe" value="${esc(MF.jefe_directo)}" autocomplete="off"></span></label>
+      <label class="f">Planta<select id="mPlanta">${PLANTAS.map(p => `<option ${p === MF.planta ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f">Ubicación (área, bloque, inversor…)<span class="cwrap"><input id="mUbi" value="${esc(MF.ubicacion)}" autocomplete="off"></span></label>
+    </div></div>
+    <div class="sec blk" id="bMTipo"><div class="f">Lo identificado es un${segBtns('mseg', 'tipo', ['Acto inseguro', 'Condición insegura'], MF.tipo)}</div></div>
+    <div class="sec blk" id="bMPel"><div class="sechd"><h2>Tipo de peligro</h2></div>${pelGrid('mpel', MF.peligros)}${MF.peligros.includes('Otro') ? `<label class="f">¿Cuál otro?<input id="mOtro" value="${esc(MF.otro)}"></label>` : ''}</div>
+    <div class="sec">
+      <label class="f">Indique la causa del levantamiento (eliminación de actos inseguros)<textarea id="mCausa" rows="3">${esc(MF.causa)}</textarea></label>
+      <label class="f">Indique la(s) falta(s) cometida(s) lo más detalladamente posible<textarea id="mFaltas" rows="3">${esc(MF.faltas)}</textarea></label>
+      <div class="f blk" id="bMFoto">Foto de evidencia${fotoBtn('mfoto', 'foto', MF.foto, 'Tomar foto (obligatoria)')}</div>
+    </div>
+    <div class="sec blk" id="bMSusp"><div class="sechd"><h2>Control inmediato</h2></div>
+      <div class="f">¿Se suspendió la actividad?${segBtns('mseg', 'suspendida', ['Sí', 'No'], MF.suspendida)}</div>
+      ${MF.suspendida === 'Sí' ? `<label class="f">Hora de suspensión<input type="time" id="mHSusp" value="${esc(MF.hora_suspension)}"></label>` : ''}
+      <label class="f">Controles implementados de manera inmediata<textarea id="mCtrl" rows="2">${esc(MF.controles)}</textarea></label>
+    </div>
+    <div class="sec"><label class="f">Compromiso de mejora<textarea id="mComp" rows="2">${esc(MF.compromiso)}</textarea></label></div>
+    <div class="sec firmas"><div class="sechd"><h2>Firmas</h2></div>
+      ${sigBox('mfirma_s', 'Supervisor HSE', S.me.nombre, MF.mfirma_s, true)}
+      ${sigBox('mfirma_t', 'Firma del trabajador', MF.trabajador || 'Trabajador', MF.mfirma_t, true)}
+      ${sigBox('mfirma_j', 'Firma del jefe inmediato', MF.jefe_directo || 'Jefe inmediato', MF.mfirma_j, false)}
+      <p class="mut sm">El Responsable de planta (${esc(rpNombre())}) firma después desde su usuario.</p></div>
+  </section>
+  <div class="bar"><div class="wrap barin"><span id="summary">La reanudación y el cierre los registra el coordinador después de verificar.</span><div class="row"><button class="btn" id="mClear">Limpiar</button><button class="btn pri" id="mSave">Guardar mitigación</button></div></div></div>`;
+  bindMrc();
+}
+function renderMrcKeep() { const y = window.scrollY; renderMrc(); window.scrollTo(0, y); }
+function bindMrc() {
+  const b = (id, key, after) => { const el = $(id); if (el) el.oninput = () => { MF[key] = el.value; if (after) after(); saveMrcDraft(); }; };
+  b('#mFecha', 'fecha'); b('#mHora', 'hora'); b('#mEmp', 'empresa'); b('#mPuesto', 'puesto'); b('#mUbi', 'ubicacion'); b('#mOtro', 'otro');
+  b('#mTrab', 'trabajador', () => { $('#nm_mfirma_t').textContent = MF.trabajador || 'Trabajador'; }); b('#mJefe', 'jefe_directo', () => { $('#nm_mfirma_j').textContent = MF.jefe_directo || 'Jefe inmediato'; });
+  b('#mCausa', 'causa'); b('#mFaltas', 'faltas'); b('#mHSusp', 'hora_suspension'); b('#mCtrl', 'controles'); b('#mComp', 'compromiso');
+  $('#mPlanta').onchange = e => { MF.planta = e.target.value; ls.set('epp_planta', MF.planta); saveMrcDraft(); };
+  combo('#mTrab', 'trabajador', v => { const last = live('Inspecciones').filter(r => norm(r.trabajador) === norm(v)).sort((a, b) => String(b.creado_en).localeCompare(a.creado_en))[0]; if (last) { if (!MF.empresa) { MF.empresa = last.empresa; $('#mEmp').value = last.empresa; } if (!MF.puesto) { MF.puesto = last.puesto; $('#mPuesto').value = last.puesto; } } $('#nm_mfirma_t').textContent = v; saveMrcDraft(); });
+  combo('#mEmp', 'empresa'); combo('#mPuesto', 'puesto'); combo('#mJefe', 'jefe_directo', v => { $('#nm_mfirma_j').textContent = v; }); combo('#mUbi', 'ubicacion');
+  if ($('#mUnlink')) $('#mUnlink').onclick = () => { MF.hallazgo_id = ''; MF.hallazgo_folio = ''; saveMrcDraft(); renderMrc(); };
+  $('#main').onclick = async e => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.mseg) { const k = t.dataset.mseg; MF[k] = t.dataset.v; if (k === 'suspendida' && t.dataset.v === 'Sí' && !MF.hora_suspension) MF.hora_suspension = hm(new Date()); saveMrcDraft(); return renderMrcKeep(); }
+    if (t.dataset.mpel) { const p = t.dataset.mpel; MF.peligros = MF.peligros.includes(p) ? MF.peligros.filter(x => x !== p) : MF.peligros.concat(p); saveMrcDraft(); return renderMrcKeep(); }
+    if (t.dataset.mfoto) { const url = await takePhoto(['Mitigación de riesgo crítico — evidencia', [fmtD(MF.fecha) + ' ' + hm(new Date()), MF.planta, MF.ubicacion].filter(Boolean).join(' · ')]); if (url) { MF.foto = await savePhoto(url); saveMrcDraft(); renderMrcKeep(); } return; }
+    if (t.dataset.xclr) { const k = t.dataset.xclr; MF[k] = ''; $('#box_' + k).querySelector('img')?.remove(); const c = $('#cv_' + k); c.getContext('2d').clearRect(0, 0, c.width, c.height); saveMrcDraft(); }
+  };
+  ['mfirma_s', 'mfirma_t', 'mfirma_j'].forEach(k => sigPad(k, () => MF, saveMrcDraft));
+  if (!MF.geo) getGeo().then(g => { if (MF) MF.geo = g; });
+  $('#mSave').onclick = saveMrc;
+  $('#mClear').onclick = () => confirmBox('¿Limpiar el formulario? Se perderá lo capturado.', 'Limpiar', () => { MF = blankMrc(); ls.del('epp_draft_mrc'); renderMrc(); });
+}
+async function saveMrc() {
+  const errs = [];
+  if (!MF.fecha) errs.push(['#mFecha', 'Falta la fecha']);
+  if (!MF.hora) errs.push(['#mHora', 'Falta la hora de identificación']);
+  if (!MF.trabajador.trim()) errs.push(['#mTrab', 'Falta el nombre del trabajador']);
+  if (!MF.empresa.trim()) errs.push(['#mEmp', 'Falta la empresa']);
+  if (!MF.puesto.trim()) errs.push(['#mPuesto', 'Falta el puesto']);
+  if (!MF.jefe_directo.trim()) errs.push(['#mJefe', 'Falta el jefe directo']);
+  if (!MF.ubicacion.trim()) errs.push(['#mUbi', 'Falta la ubicación']);
+  if (!MF.tipo) errs.push(['#bMTipo', 'Indica si es acto inseguro o condición insegura']);
+  if (!MF.peligros.length) errs.push(['#bMPel', 'Marca al menos un tipo de peligro']);
+  if (!MF.causa.trim()) errs.push(['#mCausa', 'Falta la causa del levantamiento']);
+  if (!MF.faltas.trim()) errs.push(['#mFaltas', 'Falta describir la(s) falta(s) cometida(s)']);
+  if (!MF.foto) errs.push(['#bMFoto', 'Falta la foto de evidencia']);
+  if (!MF.suspendida) errs.push(['#bMSusp', 'Indica si se suspendió la actividad']);
+  if (!MF.controles.trim()) errs.push(['#mCtrl', 'Describe los controles implementados de inmediato']);
+  if (!MF.compromiso.trim()) errs.push(['#mComp', 'Falta el compromiso de mejora']);
+  if (!MF.mfirma_s) errs.push(['#box_mfirma_s', 'Falta la firma del supervisor HSE']);
+  if (!MF.mfirma_t) errs.push(['#box_mfirma_t', 'Falta la firma del trabajador']);
+  if (markErrs(errs)) return;
+  $('#mSave').disabled = true;
+  if (!MF.geo || MF.geo.estado !== 'OK') MF.geo = await getGeo(8000);
+  const g = MF.geo || {};
+  const m = {
+    id: uid('M'), folio: folio('MRC'), fecha: MF.fecha, hora: MF.hora, planta: MF.planta, ubicacion: MF.ubicacion.trim(),
+    trabajador: canonical('trabajador', MF.trabajador), empresa: canonical('empresa', MF.empresa), puesto: canonical('puesto', MF.puesto), jefe_directo: canonical('jefe_directo', MF.jefe_directo),
+    supervisor: S.me.nombre, tipo_obs: MF.tipo, peligros: MF.peligros.join(' | '), peligro_otro: MF.otro.trim(), causa: MF.causa.trim(), faltas: MF.faltas.trim(), compromiso: MF.compromiso.trim(),
+    suspendida: MF.suspendida, hora_suspension: MF.suspendida === 'Sí' ? MF.hora_suspension : '', controles: MF.controles.trim(), foto: MF.foto,
+    hallazgo_id: MF.hallazgo_id, hallazgo_folio: MF.hallazgo_folio, estatus: 'Abierta', cond1: '', cond2: '', cond3: '', cond4: '', fecha_cierre: '', hora_cierre: '', verifico: '', nota_cierre: '', foto_cierre: '',
+    firma_supervisor: await sigRef(MF.mfirma_s), firma_trabajador: await sigRef(MF.mfirma_t), firma_jefe: await sigRef(MF.mfirma_j),
+    lat: g.lat || '', lng: g.lng || '', precision_m: g.acc != null ? String(g.acc) : '', ubicacion_ts: g.ts || '', ubicacion_estado: g.estado || 'No disponible',
+    creado_por: S.me.nombre, creado_en: nowISO(), eliminado: ''
+  };
+  await save('Mitigaciones', m, { silent: true });
+  if (m.hallazgo_id) {
+    const h = S.Hallazgos.find(x => x.id === m.hallazgo_id);
+    if (h) { await addSeg(h, `Reclasificado como Mitigación de Riesgo Crítico ${m.folio}`, h.estatus); if (isCoord() && h.prioridad !== 'Crítico') await save('Hallazgos', { ...h, prioridad: 'Crítico', severidad: 'Alto' }, { silent: true }); }
+  }
+  MF = blankMrc(); ls.del('epp_draft_mrc');
+  toast(`Mitigación ${m.folio} guardada${navigator.onLine ? '' : ' · se enviará al tener señal'}`);
+  location.hash = '#mrc/mitigaciones'; render(); queueSync(300);
+}
+const mrcHoras = m => { if (!m.fecha_cierre || !m.hora_cierre) return ''; const a = new Date(`${m.fecha}T${m.hora || '00:00'}`), b = new Date(`${m.fecha_cierre}T${m.hora_cierre}`); const min = Math.round((b - a) / 60000); if (isNaN(min) || min < 0) return ''; return `${Math.floor(min / 60)} h ${min % 60} min`; };
+const mrcPill = m => `<span class="pill ${m.estatus === 'Cerrada' ? 'pB' : 'pM'}">${m.estatus === 'Cerrada' ? 'Cerrada' : 'Abierta'}</span>`;
+const rpPill = r => r.firma_rp ? `<span class="pill pB" title="${esc(fmtDT(r.firma_rp_fecha))}">Firmado RP</span>` : '<span class="pill pA">Sin firma RP</span>';
+function renderMitigaciones() {
+  const all = live('Mitigaciones'), f = fl('mrc'), q = (S.mQuery || '').toLowerCase(), st = S.mFilter || 'Abierta';
+  const base = all.filter(m => passFl(f, m, m.fecha));
+  const list = base.filter(m => st === 'todas' || (st === 'Cerrada' ? m.estatus === 'Cerrada' : m.estatus !== 'Cerrada'))
+    .filter(m => !q || [m.folio, m.trabajador, m.empresa, m.puesto, m.causa, m.faltas, m.ubicacion, m.supervisor].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
+  const c = { Abierta: base.filter(m => m.estatus !== 'Cerrada').length, Cerrada: base.filter(m => m.estatus === 'Cerrada').length, todas: base.length };
+  $('#main').innerHTML = `<section class="view wide">
+    <div class="chips filt">${[['Abierta', 'Abiertas'], ['Cerrada', 'Cerradas'], ['todas', 'Todas']].map(([k, t]) => `<button class="chip ${st === k ? 'on' : ''} ${k === 'Abierta' && c.Abierta ? 'alert' : ''}" data-mf="${k}">${t} <span class="n">${c[k]}</span></button>`).join('')}</div>
+    ${flBar('mrc', all, 'fecha de identificación')}
+    <input class="search" id="mq" placeholder="Buscar por trabajador, empresa, causa, folio…" value="${esc(S.mQuery || '')}">
+    <div class="row"><span class="mut sm">${list.length} mitigación(es)</span>${canView() ? '<button class="btn sm pri" id="xM">Descargar (Excel)</button>' : ''}</div>
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Identificación</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Causa</th><th>Estatus</th><th>Tiempo de atención</th><th>Firma RP</th>${canView() ? '<th>Formato</th>' : ''}</tr></thead><tbody>
+      ${list.map(m => `<tr data-mi="${esc(m.id)}" tabindex="0"><td><b>${esc(m.folio)}</b></td><td class="nowrap">${fmtD(m.fecha)} ${esc(m.hora)}</td><td>${esc(m.trabajador)}</td><td>${esc(m.empresa)}</td><td>${esc(m.planta)}</td><td class="clampc">${esc(m.causa)}</td><td>${mrcPill(m)}</td><td>${mrcHoras(m) || '—'}</td><td>${rpPill(m)}</td>${canView() ? `<td><button class="btn sm pri" data-mpdf="${esc(m.id)}">PDF</button></td>` : ''}</tr>`).join('')}
+    </tbody></table></div>` : `<p class="empty">${all.length ? 'Ninguna mitigación en esta lista.' : 'Aún no hay mitigaciones registradas.'}</p>`}
+  </section>`;
+  $$('[data-mf]').forEach(b => b.onclick = () => { S.mFilter = b.dataset.mf; renderMitigaciones(); });
+  bindFl('mrc', renderMitigaciones);
+  $('#mq').oninput = e => { S.mQuery = e.target.value; const p = e.target.selectionStart; renderMitigaciones(); const n = $('#mq'); n.focus(); n.setSelectionRange(p, p); };
+  $$('[data-mpdf]').forEach(b => b.onclick = e => { e.stopPropagation(); informeMrc(S.Mitigaciones.find(x => x.id === b.dataset.mpdf)); });
+  $$('[data-mi]').forEach(tr => { tr.onclick = () => openMrc(tr.dataset.mi); tr.onkeydown = e => { if (e.key === 'Enter') openMrc(tr.dataset.mi); }; });
+  if ($('#xM')) $('#xM').onclick = () => { S.repData = { mrc: list }; exportCSV('mitigaciones'); };
+}
+function openMrc(id) {
+  const m = S.Mitigaciones.find(x => x.id === id); if (!m) return;
+  modal(`<div class="mhd"><div><h2>Mitigación ${esc(m.folio)}</h2><div class="mut sm">${fmtD(m.fecha)} ${esc(m.hora)} · ${esc(m.planta)} · ${esc(m.ubicacion)}</div></div>${mrcPill(m)}</div>
+    <dl class="kv"><dt>Trabajador</dt><dd>${esc(m.trabajador)} · ${esc(m.puesto)}</dd><dt>Empresa</dt><dd>${esc(m.empresa)}</dd><dt>Jefe directo</dt><dd>${esc(m.jefe_directo)}</dd><dt>Supervisor HSE</dt><dd>${esc(m.supervisor)}</dd>
+      ${m.hallazgo_folio ? `<dt>Hallazgo de origen</dt><dd><button class="lnk" data-oh="${esc(m.hallazgo_id)}">${esc(m.hallazgo_folio)}</button></dd>` : ''}
+      <dt>Tipo</dt><dd>${esc(m.tipo_obs)} · ${splitL(m.peligros).map(esc).join(', ')}${m.peligro_otro ? ' (' + esc(m.peligro_otro) + ')' : ''}</dd>
+      <dt>Causa</dt><dd>${esc(m.causa)}</dd><dt>Falta(s)</dt><dd>${esc(m.faltas)}</dd>
+      <dt>Actividad suspendida</dt><dd>${esc(m.suspendida)}${m.hora_suspension ? ' a las ' + esc(m.hora_suspension) : ''}</dd><dt>Controles inmediatos</dt><dd>${esc(m.controles)}</dd>
+      <dt>Compromiso de mejora</dt><dd>${esc(m.compromiso)}</dd>
+      ${m.estatus === 'Cerrada' ? `<dt>Reanudación / cierre</dt><dd>${fmtD(m.fecha_cierre)} ${esc(m.hora_cierre)} · verificó ${esc(m.verifico)} · ${mrcHoras(m)}<br>${esc(m.nota_cierre)}</dd>` : ''}
+      ${canView() ? `<dt>Ubicación GPS</dt><dd>${geoTxt(m)}</dd>` : ''}
+      <dt>Firma Responsable de planta</dt><dd>${m.firma_rp ? `${esc(m.firma_rp_nombre)} · ${fmtDT(m.firma_rp_fecha)}` : 'Pendiente'}</dd></dl>
+    <div class="pics">${m.foto ? `<figure><img src="${esc(photoSrc(m.foto))}" alt=""><figcaption>Evidencia</figcaption></figure>` : ''}${m.foto_cierre ? `<figure><img src="${esc(photoSrc(m.foto_cierre))}" alt=""><figcaption>Cierre</figcaption></figure>` : ''}</div>
+    <div class="acts">${canView() ? '<button class="btn pri" data-a="pdf">Formato PDF</button>' : ''}${isRP() && !m.firma_rp ? '<button class="btn ok" data-a="firmar">Firmar de enterado</button>' : ''}
+      ${isCoord() && m.estatus !== 'Cerrada' ? '<button class="btn ok" data-a="cerrar">Registrar reanudación y cierre</button>' : ''}${isCoord() && m.estatus === 'Cerrada' ? '<button class="btn" data-a="reabrir">Reabrir</button>' : ''}
+      ${isCoord() ? '<button class="btn danger" data-a="del">Eliminar</button>' : ''}<button class="btn" data-a="x">Cerrar ventana</button></div>`);
+  $('#modal').onclick = e => {
+    const oh = e.target.closest('[data-oh]'); if (oh) return openHallazgo(oh.dataset.oh);
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    const act = a.dataset.a;
+    if (act === 'x') closeModal();
+    if (act === 'pdf') informeMrc(m);
+    if (act === 'firmar') firmarDocs([{ t: 'Mitigaciones', r: m }]);
+    if (act === 'cerrar') formModal('Reanudación y cierre (6.4.2)', [
+      ...MRC_CONDS.map((c, i) => ({ k: 'c' + (i + 1), label: c, type: 'check', req: true })),
+      { k: 'fecha', label: 'Fecha de cierre / reanudación', type: 'date', v: today(), req: true }, { k: 'hora', label: 'Hora de cierre', type: 'time', v: hm(new Date()), req: true },
+      { k: 'nota', label: 'Acciones realizadas y verificación del Operador', type: 'textarea', req: true }, { k: 'foto', label: 'Foto de evidencia de la atención', type: 'foto', req: true }
+    ], async v => {
+      await save('Mitigaciones', { ...m, estatus: 'Cerrada', cond1: v.c1, cond2: v.c2, cond3: v.c3, cond4: v.c4, fecha_cierre: v.fecha, hora_cierre: v.hora, nota_cierre: v.nota, foto_cierre: v.foto, verifico: S.me.nombre }, { silent: true });
+      toast('Mitigación cerrada: la actividad puede reanudarse');
+    }, 'Cerrar mitigación', [`Cierre ${m.folio}`, `${fmtD(today())} ${hm(new Date())} · ${m.planta}`]);
+    if (act === 'reabrir') confirmBox(`¿Reabrir la mitigación ${m.folio}?`, 'Reabrir', async () => { await save('Mitigaciones', { ...m, estatus: 'Abierta', cond1: '', cond2: '', cond3: '', cond4: '', fecha_cierre: '', hora_cierre: '', verifico: '' }); });
+    if (act === 'del') confirmBox(`¿Eliminar la mitigación ${m.folio}?`, 'Eliminar', async () => { await save('Mitigaciones', { ...m, eliminado: 'TRUE' }, { silent: true }); render(); queueSync(300); toast('Mitigación eliminada'); });
+  };
+}
+function informeMrc(m) {
+  if (!m) return;
+  const abs = u => new URL(u, location.href).href;
+  const img = x => { const s = photoSrc(x); return s ? (s.startsWith('data:') ? s : abs(s)) : ''; };
+  const sig = (val, label, nm) => `<div>${val ? `<img src="${esc(img(val))}" alt="">` : '<div style="height:60px"></div>'}<div class="ln">${label}</div><div class="nm">${esc(nm || '')}</div></div>`;
+  const lines = t => `<div class="lns">${esc(t || '')}</div>`;
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Mitigación de riesgos críticos ${esc(m.folio)}</title>
+<style>${REPORT_CSS}
+.mt{font-size:12.5px}.mt .rw{display:flex;gap:18px;margin:10px 0}.mt .rw>div{flex:1}.mt .u{border-bottom:1px solid #222;display:inline-block;min-width:60%;padding:0 4px}
+.mt h3{text-align:center;font-size:12.5px;font-weight:400;margin:18px 0 4px;text-transform:uppercase}.lns{border-bottom:1px solid #222;min-height:58px;white-space:pre-wrap;padding:2px 4px;background:repeating-linear-gradient(#fff 0 18px,#222 18px 19px);line-height:19px}
+.add{border:1px solid #e2a0aa;background:#fff8f9;padding:6px 10px;margin-top:12px;font-size:11.5px}.add b.t{color:#be1e37}.ck{display:inline-block;width:12px;height:12px;border:1px solid #222;text-align:center;line-height:11px;font-size:10px;margin-right:6px}
+.sigs4{display:grid;grid-template-columns:1fr 1fr;gap:28px 60px;margin-top:26px;text-align:center;align-items:end}.sigs4 img{height:60px;max-width:100%;object-fit:contain}.sigs4 .ln{border-top:1px solid #222;padding-top:3px}.sigs4 .nm{font-size:10.5px;color:#444}
+.ccp{font-size:10.5px;margin-top:18px}.ev img{max-height:220px;max-width:48%;border:1px solid #aaa;margin-right:8px}
+</style></head><body>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="page mt">
+ <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz"><h1>FORMATO DE MITIGACIÓN<br>DE RIESGOS CRÍTICOS</h1><div class="folio">Folio ${esc(m.folio)}<br>${esc(m.planta)}</div></div>
+ <div class="rw" style="justify-content:flex-end"><div style="flex:0 0 auto">Fecha <span class="u" style="min-width:140px">${fmtD(m.fecha)}</span> &nbsp; Hora de identificación <span class="u" style="min-width:70px">${esc(m.hora)}</span></div></div>
+ <div class="rw"><div>Nombre del Trabajador(a): <span class="u">${esc(m.trabajador)}</span></div><div>Empresa: <span class="u">${esc(m.empresa)}</span></div></div>
+ <div class="rw"><div>Puesto: <span class="u">${esc(m.puesto)}</span></div><div>Jefe directo: <span class="u">${esc(m.jefe_directo)}</span></div></div>
+ <h3>Indique la causa del levantamiento de la eliminación de actos inseguros:</h3>${lines(m.causa)}
+ <h3>Indique la(s) falta(s) cometida(s) lo más detalladamente posible:</h3>${lines(m.faltas)}
+ <h3>Compromiso de mejora:</h3>${lines(m.compromiso)}
+ <div class="add"><b class="t">IDENTIFICACIÓN Y CONTROL INMEDIATO (6.4.2) · agregado</b><br>
+  Ubicación: ${esc(m.ubicacion)} · ${esc(m.planta)} &nbsp;|&nbsp; Tipo: ${esc(m.tipo_obs)} &nbsp;|&nbsp; Peligro: ${splitL(m.peligros).map(esc).join(', ')}${m.peligro_otro ? ' (' + esc(m.peligro_otro) + ')' : ''}<br>
+  ¿Se suspendió la actividad? <b>${esc(m.suspendida)}</b>${m.hora_suspension ? ' · hora de suspensión ' + esc(m.hora_suspension) : ''}${m.hallazgo_folio ? ` &nbsp;|&nbsp; Reclasificado del hallazgo ${esc(m.hallazgo_folio)}` : ''}<br>
+  Controles implementados de inmediato: ${esc(m.controles)}</div>
+ <div class="add"><b class="t">REANUDACIÓN Y CIERRE · agregado</b><br>
+  ${MRC_CONDS.map((c, i) => `<span class="ck">${m['cond' + (i + 1)] ? '✓' : ''}</span>${esc(c)}`).join('<br>')}<br>
+  Estatus: <b>${m.estatus === 'Cerrada' ? 'CERRADA' : 'ABIERTA'}</b>${m.estatus === 'Cerrada' ? ` · cierre ${fmtD(m.fecha_cierre)} ${esc(m.hora_cierre)} · tiempo de atención ${mrcHoras(m)} · verificó ${esc(m.verifico)}<br>${esc(m.nota_cierre)}` : ''}</div>
+ ${m.foto || m.foto_cierre ? `<div class="ev" style="margin-top:10px">${m.foto ? `<img src="${esc(img(m.foto))}" alt="">` : ''}${m.foto_cierre ? `<img src="${esc(img(m.foto_cierre))}" alt="">` : ''}</div>` : ''}
+ <div class="sigs4">${sig(m.firma_supervisor, 'Supervisor HSE', m.supervisor)}${sig(m.firma_trabajador, 'Firma del Trabajador', m.trabajador)}${sig(m.firma_jefe, 'Firma del jefe inmediato', m.jefe_directo)}${rpSigHtml(m, img, 'Responsable de planta')}</div>
+ <div class="ccp">Ccp. Expediente del Trabajador.<br>Ccp. Archivo</div>
+ <div class="meta"><span>Ubicación del equipo: ${m.lat && m.lng ? `${esc(m.lat)}, ${esc(m.lng)}` : esc(m.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
+</div></body></html>`;
+  openReport(html);
+}
+
+/* ---------- FIRMAS DEL RESPONSABLE DE PLANTA ---------- */
+function docsFirma() {
+  return [
+    ...live('Inspecciones').map(r => ({ t: 'Inspecciones', r, tipo: 'Inspección de EPP', folio: r.folio, fecha: r.fecha, desc: `${r.trabajador} · ${r.empresa}`, estado: 'Registrada', pdf: () => informe(r) })),
+    ...live('Sitios').map(r => ({ t: 'Sitios', r, tipo: 'Inspección de sitio de trabajo', folio: r.folio, fecha: r.fecha, desc: `${r.actividad} · ${r.empresa}`, estado: 'Registrada', pdf: () => informeSitio(r) })),
+    ...live('Hallazgos').map(r => ({ t: 'Hallazgos', r, tipo: 'Observación HSE', folio: r.folio, fecha: r.fecha_deteccion, desc: `${r.equipo} · ${r.trabajador}`, estado: r.estatus, pdf: () => informeObs(r) })),
+    ...live('Mitigaciones').map(r => ({ t: 'Mitigaciones', r, tipo: 'Mitigación de riesgo crítico', folio: r.folio, fecha: r.fecha, desc: `${r.trabajador} · ${r.causa}`, estado: r.estatus, pdf: () => informeMrc(r) }))
+  ].sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+}
+const pendientesFirma = () => docsFirma().filter(d => !d.r.firma_rp);
+async function firmarDocs(docs) {
+  if (!S.me.firma) { toast('Primero registra tu firma en "Mi firma"', true); location.hash = '#firmas/mifirma'; return; }
+  const ts = nowISO();
+  for (const d of docs) { const cur = S[d.t].find(x => x.id === d.r.id); if (cur && !cur.firma_rp) await save(d.t, { ...cur, firma_rp: S.me.firma, firma_rp_nombre: S.me.nombre, firma_rp_fecha: ts }, { silent: true }); }
+  closeModal(); render(); queueSync(200); toast(`${docs.length} documento(s) firmado(s)`);
+}
+function renderFirmas(signed) {
+  const tipo = S.fTipo || '';
+  const all = docsFirma().filter(d => !!d.r.firma_rp === signed);
+  const list = all.filter(d => !tipo || d.tipo === tipo);
+  const tipos = ['Inspección de EPP', 'Inspección de sitio de trabajo', 'Observación HSE', 'Mitigación de riesgo crítico'];
+  $('#main').innerHTML = `<section class="view wide">
+    ${!S.me.firma && !signed ? '<div class="banner">Aún no registras tu firma. <a href="#firmas/mifirma">Regístrala aquí</a> para poder firmar.</div>' : ''}
+    <div class="chips filt"><button class="chip ${!tipo ? 'on' : ''}" data-ft="">Todos <span class="n">${all.length}</span></button>${tipos.map(t => `<button class="chip ${tipo === t ? 'on' : ''}" data-ft="${t}">${t} <span class="n">${all.filter(d => d.tipo === t).length}</span></button>`).join('')}</div>
+    <p class="mut sm">${signed ? 'Documentos que ya firmaste.' : 'Abre cada documento para revisarlo y fírmalo de enterado. Tu firma queda con fecha y hora en el formato PDF.'}</p>
+    ${!signed && list.length && S.me.firma ? `<div class="row"><button class="btn pri" id="fAll">Firmar los ${list.length} mostrados</button></div>` : ''}
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Documento</th><th>Folio</th><th>Fecha</th><th>Detalle</th><th>Estatus</th><th>${signed ? 'Firmado' : ''}</th><th></th></tr></thead><tbody>
+      ${list.map((d, i) => `<tr><td>${esc(d.tipo)}</td><td><b>${esc(d.folio)}</b></td><td class="nowrap">${fmtD(d.fecha)}</td><td class="clampc">${esc(d.desc)}</td><td>${esc(d.estado)}</td><td class="nowrap">${signed ? fmtDT(d.r.firma_rp_fecha) : ''}</td>
+        <td class="nowrap"><button class="btn sm" data-fv="${i}">Ver PDF</button>${!signed && S.me.firma ? ` <button class="btn sm ok" data-fs="${i}">Firmar</button>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>` : `<p class="empty">${signed ? 'Aún no has firmado documentos.' : 'No tienes documentos pendientes de firma. ✔'}</p>`}
+  </section>`;
+  $$('[data-ft]').forEach(b => b.onclick = () => { S.fTipo = b.dataset.ft; render(); });
+  $$('[data-fv]').forEach(b => b.onclick = () => list[+b.dataset.fv].pdf());
+  $$('[data-fs]').forEach(b => b.onclick = () => firmarDocs([list[+b.dataset.fs]]));
+  if ($('#fAll')) $('#fAll').onclick = () => confirmBox(`Confirmo que conozco el contenido de los ${list.length} documento(s) mostrados y los firmo de enterado como Responsable de planta.`, 'Firmar todos', () => firmarDocs(list));
+}
+function renderMiFirma() {
+  const f = S.me.firma;
+  $('#main').innerHTML = `<section class="view form">
+    <h2>Mi firma</h2>
+    <p class="legend">Dibuja tu firma una sola vez. La app la coloca, con fecha y hora, en cada documento que firmes de enterado como <b>${esc(RP_CARGO)}</b>.</p>
+    ${f ? `<div class="sec"><div class="mut sm">Firma registrada:</div><img class="sigimg" src="${esc(photoSrc(f))}" alt="Mi firma" style="max-height:110px"></div>` : ''}
+    <div class="sec firmas">${sigBox('rp_firma', f ? 'Dibujar una firma nueva' : 'Dibuja tu firma', S.me.nombre, '', true)}</div>
+    <div class="row"><button class="btn pri" id="rpSave">Guardar mi firma</button></div>
+  </section>`;
+  const tmp = { rp_firma: '' };
+  sigPad('rp_firma', () => tmp, () => { });
+  $('#main').onclick = e => { const t = e.target.closest('[data-xclr]'); if (t) { tmp.rp_firma = ''; const c = $('#cv_rp_firma'); c.getContext('2d').clearRect(0, 0, c.width, c.height); } };
+  $('#rpSave').onclick = async () => {
+    if (!tmp.rp_firma) return toast('Dibuja tu firma primero', true);
+    const ref = await savePhoto(tmp.rp_firma);
+    const me = S.Usuarios.find(u => u.id === S.me.id);
+    await save('Usuarios', { ...me, firma: ref }, { silent: true }); S.me = S.Usuarios.find(u => u.id === S.me.id);
+    toast('Firma registrada'); render(); queueSync(200);
+  };
+}
+
+/* ---------- REPORTES de Observaciones HSE ---------- */
+function renderReportesObs() {
+  const R = S.rep || (S.rep = { desde: today().slice(0, 8) + '01', hasta: today(), planta: '', sup: '' });
+  const all = live('Hallazgos');
+  const sups = [...new Set(all.map(r => r.supervisor).filter(Boolean))].sort();
+  const hs = all.filter(h => h.fecha_deteccion >= R.desde && h.fecha_deteccion <= R.hasta && (!R.planta || h.planta === R.planta) && (!R.sup || h.supervisor === R.sup));
+  const st = hallStats(hs), V = hs.map(obsView);
+  const by = (arr, key) => { const m = {}; arr.forEach(x => { const k = key(x); (Array.isArray(k) ? k : [k]).forEach(z => { if (z) m[z] = (m[z] || 0) + 1; }); }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+  const pel = by(V, v => v.peligros), org = by(V, v => ORIGEN_TXT[v.o]), tip = by(V, v => v.tipo), pr = by(hs, h => isPrio(h.prioridad) ? h.prioridad : 'Sin clasificar');
+  const tbl = (t, rows) => `<h3>${t}</h3>${rows.length ? `<div class="tbl"><table><tbody>${rows.map(([k, n]) => `<tr><td>${esc(k)}</td><td style="width:90px"><b>${n}</b></td><td style="width:45%"><div class="barw"><div class="barf" style="width:${Math.round(n * 100 / (rows[0][1] || 1))}%"></div></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">Sin datos.</p>'}`;
+  S.repData = { hsAll: hs };
+  $('#main').innerHTML = `<section class="view wide rep">
+    <div class="repf no-print">
+      <label class="f">Desde<input type="date" id="rD" value="${R.desde}"></label><label class="f">Hasta<input type="date" id="rH" value="${R.hasta}"></label>
+      <label class="f">Planta<select id="rP"><option value="">Todas</option>${PLANTAS.map(p => `<option ${R.planta === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f">Supervisor<select id="rS"><option value="">Todos</option>${sups.map(x => `<option ${R.sup === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+    </div>
+    <div class="row no-print"><button class="btn pri" id="xH">Descargar observaciones (Excel)</button><button class="btn" id="xP">Imprimir / guardar PDF</button></div>
+    <h2 class="ptitle">Reporte de Observaciones HSE · ${fmtD(R.desde)} a ${fmtD(R.hasta)}${R.planta ? ' · ' + esc(R.planta) : ''}${R.sup ? ' · ' + esc(R.sup) : ''}</h2>
+    <div class="kpis">
+      <div class="kpi"><b>${hs.length}</b><span>Observaciones</span></div>
+      <div class="kpi"><b>${st.pend}</b><span>Abiertas en plazo</span></div>
+      <div class="kpi red"><b>${st.vencidos}</b><span>Vencidas</span></div>
+      <div class="kpi"><b>${st.verif}</b><span>Por verificar</span></div>
+      <div class="kpi ok"><b>${st.cerr}</b><span>Cerradas</span></div>
+      <div class="kpi"><b>${V.filter(v => v.casi === 'Sí').length}</b><span>Casi incidentes</span></div>
+      <div class="kpi"><b>${live('Mitigaciones').filter(m => m.fecha >= R.desde && m.fecha <= R.hasta && (!R.planta || m.planta === R.planta)).length}</b><span>Mitigaciones de riesgo crítico</span></div>
+      <div class="kpi"><b>${hs.filter(h => !h.firma_rp).length}</b><span>Sin firma del Resp. de planta</span></div>
+    </div>
+    <div class="cols2">${tbl('Por origen', org)}${tbl('Acto / condición / positiva', tip)}</div>
+    <div class="cols2">${tbl('Por prioridad', pr)}${tbl('Por tipo de peligro', pel)}</div>
+  </section>`;
+  const upd = () => { S.rep = { desde: $('#rD').value, hasta: $('#rH').value, planta: $('#rP').value, sup: $('#rS').value }; renderReportes(); };
+  ['#rD', '#rH', '#rP', '#rS'].forEach(x => $(x).onchange = upd);
+  $('#xH').onclick = () => exportCSV('hallazgos'); $('#xP').onclick = () => window.print();
+}
+
 /* ---------------- usuarios (coordinador) ---------------- */
 function renderUsuarios() {
   const us = live('Usuarios').sort((a, b) => a.rol === b.rol ? a.nombre.localeCompare(b.nombre) : a.rol === 'coordinador' ? -1 : 1);
   $('#main').innerHTML = `<section class="view">
     <h2>Usuarios de la app</h2>
-    <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador entra con PIN y es el único que puede cerrar hallazgos, editar o eliminar registros y ver reportes.</p>
-    <div class="adduser"><input id="uNew" placeholder="Nombre del nuevo supervisor"><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar supervisor</button></div>
-    <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
+    <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador es el único que cierra hallazgos y edita o elimina registros. El <b>Responsable de planta</b> consulta todo, ve reportes y firma de enterado cada documento.</p>
+    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
+    <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${ROLES[u.rol] || 'Supervisor'}${u.rol === 'responsable' ? (u.firma ? ' · firma registrada' : ' · <span class="red">sin firma registrada</span>') : ''}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
       <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
   </section>`;
   $('#uAdd').onclick = async () => {
     const n = $('#uNew').value.trim(), pin = $('#uPin').value.trim(); if (!n) return toast('Escribe el nombre', true);
     if (!/^\d{4,8}$/.test(pin)) return toast('El PIN debe tener de 4 a 8 dígitos', true);
     if (us.some(u => u.nombre.toLowerCase() === n.toLowerCase())) return toast('Ese nombre ya existe', true);
-    const id = uid('U');
-    await save('Usuarios', { id, nombre: n, rol: 'supervisor', activo: 'Sí', pin_hash: await pinHash(id, pin), eliminado: '' }); toast(`Supervisor agregado. Su PIN es ${pin}: compártelo solo con él.`);
+    const id = uid('U'), rol = $('#uRol').value;
+    await save('Usuarios', { id, nombre: n, rol, activo: 'Sí', pin_hash: await pinHash(id, pin), firma: '', eliminado: '' }); toast(`${ROLES[rol]} agregado. Su PIN es ${pin}: compártelo solo con esa persona.`);
   };
   $$('[data-setpin]').forEach(b => b.onclick = () => {
     const u = S.Usuarios.find(x => x.id === b.dataset.setpin);
@@ -1273,7 +1901,7 @@ function renderUsuarios() {
   });
   $$('[data-del]').forEach(b => b.onclick = () => {
     const u = S.Usuarios.find(x => x.id === b.dataset.del); if (!u || u.rol === 'coordinador') return;
-    confirmBox(`¿Eliminar a ${u.nombre} de la lista de supervisores? Ya no podrá entrar a la app. Sus inspecciones y hallazgos registrados se conservan.`, 'Eliminar', async () => {
+    confirmBox(`¿Eliminar a ${u.nombre} de la lista de usuarios? Ya no podrá entrar a la app. Sus inspecciones y hallazgos registrados se conservan.`, 'Eliminar', async () => {
       await save('Usuarios', { ...u, activo: 'No', eliminado: 'TRUE' }, { silent: true }); render(); queueSync(200); toast(`${u.nombre} fue eliminado de la lista`);
     });
   });

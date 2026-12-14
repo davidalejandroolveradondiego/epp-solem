@@ -1,11 +1,11 @@
 /* Envío de pendientes a Google Sheets. Lo usan la app y el service worker (envío en segundo plano). */
 self.EPPSync = (() => {
-  const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios'];
+  const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios', 'Mitigaciones'];
   let dbp = null;
   function db() {
     if (dbp) return dbp;
     dbp = new Promise((res, rej) => {
-      const r = indexedDB.open('epp-solem', 2);
+      const r = indexedDB.open('epp-solem', 3);
       r.onupgradeneeded = () => {
         const d = r.result, mk = (n, k) => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: k }); };
         TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k');
