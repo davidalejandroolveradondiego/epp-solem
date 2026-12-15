@@ -276,3 +276,13 @@ body[data-mod="inicio"] .navbar{display:none}
 .repov iframe{flex:1;width:100%;border:0;background:#e9e9e9}
 body.noscroll{overflow:hidden}
 #toast{z-index:1000}
+/* buscador general en inicio */
+.gsearch{display:flex;align-items:center;gap:8px;border:2px solid var(--line);border-radius:12px;padding:4px 12px;background:var(--card);margin:4px 0 10px}
+.gsearch:focus-within{border-color:#be1e37}
+.gsearch .gico{font-size:18px}
+.gsearch input{flex:1;border:0;outline:0;background:transparent;font-size:17px;min-height:46px;padding:0;margin:0;box-shadow:none}
+.gsum{margin:6px 0 4px}
+.gchips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+.gh{margin:16px 0 6px;font-size:17px}.gh .n{font-size:13px;color:var(--mut)}
+#gres{margin-bottom:18px}
+#gres tr[data-go]{cursor:pointer}

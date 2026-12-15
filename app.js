@@ -1416,8 +1416,11 @@ function renderInicio() {
   const mrcOpen = live('Mitigaciones').filter(m => m.estatus !== 'Cerrada').length;
   const card = (href, ico, title, desc, small, d) => `<a class="pcard" href="${isRP() ? href.replace(/\/(nueva|captura|nuevaobs)$/, '/hallazgos').replace('/nuevamrc', '/mitigaciones') : href}"><span class="pic">${ico}</span><b>${title}</b><span>${desc}</span><small>${small}${d ? ' · <em>captura sin terminar</em>' : ''}</small></a>`;
   const pend = pendientesFirma().length;
+  const ae = document.activeElement, keepFocus = ae && ae.id === 'gq', caret = keepFocus ? ae.selectionStart : 0;
   $('#main').innerHTML = `<section class="view inicio">
     ${isRP() ? `<a class="pcard sign" href="#firmas/pendientes"><span class="pic">✍️</span><b>Documentos por firmar: ${pend}</b><span>Revisa y firma de enterado las inspecciones, observaciones y mitigaciones.</span>${S.me.firma ? '' : '<small><em>Primero registra tu firma en "Mi firma"</em></small>'}</a>` : ''}
+    <div class="gsearch"><span class="gico">🔎</span><input id="gq" type="search" autocomplete="off" placeholder="Buscar trabajador o empresa en todos los registros…" value="${esc(S.gq || '')}"><button class="lnk" id="gqx" ${S.gq ? '' : 'hidden'}>Limpiar</button></div>
+    <div id="gres"></div>
     <h2>¿Qué vas a registrar?</h2>
     <div class="pick">
       ${card('#epp/nueva', '🦺', 'Inspección de EPP', 'Equipo de protección personal y herramientas del trabajador', `${live('Inspecciones').filter(r => r.fecha === hoy).length} hoy · ${st('epp')}`, draft('epp_draft'))}
@@ -1427,6 +1430,44 @@ function renderInicio() {
     </div>
     ${isCoord() && pend ? `<p class="mut sm" style="margin-top:14px">${pend} documento(s) pendientes de firma del Responsable de planta.</p>` : ''}
   </section>`;
+  const q = $('#gq');
+  q.oninput = () => { S.gq = q.value; $('#gqx').hidden = !q.value; clearTimeout(S.gqT); S.gqT = setTimeout(() => gSearch(), 150); };
+  $('#gqx').onclick = () => { S.gq = ''; q.value = ''; $('#gqx').hidden = true; gSearch(); q.focus(); };
+  if (keepFocus) { q.focus(); q.setSelectionRange(caret, caret); }
+  gSearch();
+}
+
+/* ---------- buscador general: trabajadores y empresas en los 4 módulos ---------- */
+function gSearch() {
+  const box = $('#gres'); if (!box) return;
+  const raw = (S.gq || '').trim(), q = norm(raw);
+  if (q.length < 2) { box.innerHTML = raw ? '<p class="mut sm">Escribe al menos 2 letras.</p>' : ''; return; }
+  const has = v => norm(v).includes(q);
+  const groups = [
+    { t: 'Inspecciones de EPP', rows: live('Inspecciones').filter(r => [r.trabajador, r.empresa, r.puesto, r.folio].some(has)).map(r => ({ f: r.fecha, folio: r.folio, nom: r.trabajador, emp: r.empresa, det: r.puesto, st: `${ITEMS.filter(([k]) => r[k] === 'M').length} en mal estado`, open: () => openInspeccion(r.id), pdf: () => informe(r) })) },
+    { t: 'Inspecciones de sitio de trabajo', rows: live('Sitios').filter(r => [r.responsable, r.empresa, r.actividad, r.folio].some(has)).map(r => { const c = sCounts(r); return { f: r.fecha, folio: r.folio, nom: r.responsable, emp: r.empresa, det: r.actividad, st: `${c.bad} no cumplen`, open: () => openSitio(r.id), pdf: () => informeSitio(r) }; }) },
+    { t: 'Hallazgos y Observaciones HSE', rows: live('Hallazgos').filter(h => [h.trabajador, h.empresa, h.responsable, h.folio].some(has)).map(h => ({ f: h.fecha_deteccion, folio: h.folio, nom: h.trabajador, emp: h.empresa, det: `${h.equipo} · ${ORIGEN_TXT[origenH(h)]}`, st: statusPill(h), html: true, open: () => openHallazgo(h.id), pdf: () => informeObs(h) })) },
+    { t: 'Mitigaciones de riesgos críticos', rows: live('Mitigaciones').filter(m => [m.trabajador, m.empresa, m.jefe_directo, m.folio].some(has)).map(m => ({ f: m.fecha, folio: m.folio, nom: m.trabajador, emp: m.empresa, det: m.causa, st: mrcPill(m), html: true, open: () => openMrc(m.id), pdf: () => informeMrc(m) })) }
+  ];
+  groups.forEach(g => g.rows.sort((a, b) => String(b.f).localeCompare(String(a.f))));
+  const total = groups.reduce((a, g) => a + g.rows.length, 0);
+  const uniq = (arr) => { const m = new Map(); arr.forEach(v => { if (v && has(v) && !m.has(norm(v))) m.set(norm(v), v.trim()); }); return [...m.values()].sort((a, b) => a.localeCompare(b)); };
+  const all = groups.flatMap(g => g.rows);
+  const personas = uniq(all.map(r => r.nom)), empresas = uniq(all.map(r => r.emp));
+  S.gRows = [];
+  box.innerHTML = !total ? `<p class="empty">No hay registros que coincidan con "${esc(raw)}".</p>` : `<div class="gsum">
+      <b>${total} registro(s)</b> coinciden con "${esc(raw)}".
+      ${personas.length ? `<div class="gchips"><span class="mut sm">Personas:</span>${personas.slice(0, 12).map(p => `<button class="chip sm" data-gp="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
+      ${empresas.length ? `<div class="gchips"><span class="mut sm">Empresas:</span>${empresas.slice(0, 12).map(p => `<button class="chip sm" data-gp="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
+    </div>
+    ${groups.filter(g => g.rows.length).map(g => `<h3 class="gh">${g.t} <span class="n">${g.rows.length}</span></h3>
+      <div class="tbl scroll"><table><thead><tr><th>Fecha</th><th>Folio</th><th>Trabajador / responsable</th><th>Empresa</th><th>Detalle</th><th>Estatus</th><th></th></tr></thead><tbody>
+      ${g.rows.slice(0, S.gAll ? 9999 : 30).map(r => { const i = S.gRows.push(r) - 1; return `<tr data-go="${i}" tabindex="0"><td class="nowrap">${fmtD(r.f)}</td><td><b>${esc(r.folio)}</b></td><td>${esc(r.nom)}</td><td>${esc(r.emp)}</td><td class="clampc">${esc(r.det)}</td><td>${r.html ? r.st : esc(r.st)}</td><td class="nowrap">${canView() ? `<button class="btn sm pri" data-gpdf="${i}">PDF</button>` : ''}</td></tr>`; }).join('')}
+      </tbody></table></div>${g.rows.length > 30 && !S.gAll ? `<button class="lnk" data-gall>Ver los ${g.rows.length}</button>` : ''}`).join('')}`;
+  box.querySelectorAll('[data-gp]').forEach(b => b.onclick = () => { S.gq = b.dataset.gp; $('#gq').value = S.gq; gSearch(); });
+  box.querySelectorAll('[data-gall]').forEach(b => b.onclick = () => { S.gAll = true; gSearch(); });
+  box.querySelectorAll('[data-gpdf]').forEach(b => b.onclick = e => { e.stopPropagation(); S.gRows[+b.dataset.gpdf].pdf(); });
+  box.querySelectorAll('[data-go]').forEach(tr => { tr.onclick = () => S.gRows[+tr.dataset.go].open(); tr.onkeydown = e => { if (e.key === 'Enter') S.gRows[+tr.dataset.go].open(); }; });
 }
 
 /* ---------- OBSERVACIÓN HSE: captura directa ---------- */
