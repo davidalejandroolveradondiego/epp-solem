@@ -88,6 +88,7 @@ async function loadLocal() {
 }
 
 async function save(t, rec, { silent } = {}) {
+  if (isVis()) { bloqueoVisita(); throw new Error('visitante'); }
   rec.actualizado_en = nowISO();
   await DB.put(t, rec);
   await DB.put('outbox', { k: t + ':' + rec.id, t, id: rec.id });
@@ -293,7 +294,7 @@ function renderForm() {
   if (!F) F = ls.get('epp_draft', null) || blankForm();
   F = Object.assign(blankForm(), F); for (const k of ['rate', 'obs', 'foto', 'dias']) if (!F[k] || typeof F[k] !== 'object') F[k] = {};
   const editing = !!F.id;
-  $('#main').innerHTML = `<section class="view form">
+  $('#main').innerHTML = `<section class="view form">${isVis() ? '<div class="banner">Modo visitante: puedes ver cómo funciona este formulario, pero no se guarda nada.</div>' : ''}
     ${editing ? `<div class="banner">Editando la inspección <b>${esc(F.folio)}</b> <button class="lnk" id="cancelEdit">Cancelar edición</button></div>` : ''}
     <div class="grid">
       <label class="f">Fecha<input type="date" id="fFecha" value="${esc(F.fecha)}"></label>
@@ -475,6 +476,7 @@ function stamp(src, lines, max = 1280, q = 0.74) {
   return c.toDataURL('image/jpeg', q);
 }
 async function saveInspection() {
+  if (bloqueoVisita()) return;
   const errs = [];
   if (!F.fecha) errs.push(['#fFecha', 'Falta la fecha']);
   if (!F.trabajador.trim()) errs.push(['#fTrab', 'Falta el nombre del trabajador']);
@@ -642,12 +644,12 @@ function openHallazgo(id) {
     <h3>Seguimiento</h3>
     ${seg.length ? `<ol class="tl">${seg.map(s => `<li><b>${fmtD(s.fecha)}</b> · ${esc(s.registro)} · <i>${esc(s.estatus)}</i><br>${esc(s.avance)}${s.foto ? `<br><img src="${esc(photoSrc(s.foto))}" alt="">` : ''}</li>`).join('')}</ol>` : '<p class="mut sm">Sin avances registrados.</p>'}
     <div class="acts">
-      ${open && !isRP() ? `<button class="btn" data-a="avance">Registrar avance</button><button class="btn pri" data-a="atender">Marcar como atendido</button>` : ''}
+      ${open && !soloLectura() ? `<button class="btn" data-a="avance">Registrar avance</button><button class="btn pri" data-a="atender">Marcar como atendido</button>` : ''}
       ${coord && h.estatus === 'Por verificar' ? `<button class="btn ok" data-a="cerrar">Cerrar hallazgo</button><button class="btn" data-a="regresar">Regresar a pendiente</button>` : ''}
       ${coord && h.estatus === 'Cerrado' ? `<button class="btn" data-a="regresar">Reabrir</button>` : ''}
       ${canView() ? '<button class="btn pri" data-a="pdf">Formato Observación HSE (PDF)</button>' : ''}
       ${isRP() && !h.firma_rp ? '<button class="btn ok" data-a="firmar">Firmar de enterado</button>' : ''}
-      ${!mrc && h.estatus !== 'Cerrado' && h.tipo_obs !== 'Observación positiva' && !isRP() && (coord || h.prioridad === 'Crítico') ? `<button class="btn danger" data-a="mrc">${h.prioridad === 'Crítico' ? 'Registrar Mitigación de Riesgo Crítico' : 'Reclasificar a Mitigación de Riesgo Crítico'}</button>` : ''}
+      ${!mrc && h.estatus !== 'Cerrado' && h.tipo_obs !== 'Observación positiva' && !soloLectura() && (coord || h.prioridad === 'Crítico') ? `<button class="btn danger" data-a="mrc">${h.prioridad === 'Crítico' ? 'Registrar Mitigación de Riesgo Crítico' : 'Reclasificar a Mitigación de Riesgo Crítico'}</button>` : ''}
       ${coord ? `<button class="btn" data-a="editar">Editar / reclasificar</button><button class="btn danger" data-a="eliminar">Eliminar</button>` : ''}
       <button class="btn" data-a="x">Cerrar ventana</button>
     </div>`);
@@ -759,7 +761,7 @@ function openInspeccion(id) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Inspección ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
     <dl class="kv"><dt>Trabajador</dt><dd>${esc(r.trabajador)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Puesto</dt><dd>${esc(r.puesto)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
-    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(/^\d+$/.test(r.tiempo_cierre) ? r.tiempo_cierre + ' día(s)' : r.tiempo_cierre.split(' | ').join('<br>')).replace(/&lt;br&gt;/g, '<br>')}</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${canView() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}<dt>Firma Resp. de planta</dt><dd>${r.firma_rp ? `${esc(r.firma_rp_nombre)} · ${fmtDT(r.firma_rp_fecha)}` : 'Pendiente'}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${esc(/^\d+$/.test(r.tiempo_cierre) ? r.tiempo_cierre + ' día(s)' : r.tiempo_cierre.split(' | ').join('<br>')).replace(/&lt;br&gt;/g, '<br>')}</dd>` : ''}<dt>Notificado</dt><dd>${esc(r.notificado)}</dd>${canGPS() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}<dt>Firma Resp. de planta</dt><dd>${r.firma_rp ? `${esc(r.firma_rp_nombre)} · ${fmtDT(r.firma_rp_fecha)}` : 'Pendiente'}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
     ${SECS.map(s => `<h3>${s.t}</h3><ul class="ilist">${s.items.map(([k, n]) => `<li><span class="mini r${String(r[k]).replace('/', '')}">${esc(r[k] || '—')}</span><span>${esc(n)}${r[k + '_obs'] ? `<br><i class="mut">${esc(r[k + '_obs'])}</i>` : ''}${r[k + '_foto'] ? `<br><img src="${esc(photoSrc(r[k + '_foto']))}" alt="">` : ''}</span></li>`).join('')}</ul>`).join('')}
     ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
     ${(r.firma_trabajador || r.firma_supervisor) ? `<h3>Firmas</h3><div class="pics">${r.firma_trabajador ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_trabajador))}" alt=""><figcaption>Trabajador</figcaption></figure>` : ''}${r.firma_supervisor ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_supervisor))}" alt=""><figcaption>Supervisor</figcaption></figure>` : ''}</div>` : ''}
@@ -863,9 +865,9 @@ const FMT_NAMES = { casco: 'Casco de Seguridad', lentes: 'Lentes de seguridad', 
 const REPORT_CSS = `@page{size:letter;margin:14mm 16mm}
 *{box-sizing:border-box}body{font:12px/1.35 Calibri,Carlito,"Segoe UI",Arial,sans-serif;color:#111;margin:0;background:#e9e9e9}
 .page{background:#fff;width:216mm;min-height:279mm;margin:10px auto;padding:14mm 16mm;box-shadow:0 1px 6px rgba(0,0,0,.15)}
-.bar{position:sticky;top:0;background:#3a3a3a;color:#fff;padding:10px;text-align:center;z-index:2}
-.bar button{font:600 15px sans-serif;background:#be1e37;color:#fff;border:0;border-radius:6px;padding:10px 18px;cursor:pointer;margin:0 4px}
-.bar button.g{background:#fff;color:#3a3a3a}
+body>.bar{position:sticky;top:0;background:#3a3a3a;color:#fff;padding:10px;text-align:center;z-index:2}
+body>.bar button{font:600 15px sans-serif;background:#be1e37;color:#fff;border:0;border-radius:6px;padding:10px 18px;cursor:pointer;margin:0 4px}
+body>.bar button.g{background:#fff;color:#3a3a3a}
 .hd{display:grid;grid-template-columns:120px 1fr 120px;align-items:center}
 .hd img{width:110px}
 .hd h1{font-size:15px;text-align:center;margin:0;line-height:1.3}
@@ -905,7 +907,7 @@ table.t{width:100%;border-collapse:collapse;font-size:12px}
 .segt{font-weight:700;margin:6px 0 3px;font-size:11.5px}
 .ph{margin-top:6px}.ph figure{width:31%}
 .pb{break-before:page}
-@media print{body{background:#fff}.bar{display:none}.page{box-shadow:none;margin:0;padding:0;width:auto;min-height:0}}
+@media print{body{background:#fff}body>.bar{display:none}.page{box-shadow:none;margin:0;padding:0;width:auto;min-height:0}}
 `;
 function hBlockHtml(h, img, hFoto) {
     const seg = live('Seguimiento').filter(x => x.hallazgo_id === h.id).sort((a, b) => String(a.creado_en).localeCompare(b.creado_en));
@@ -929,11 +931,44 @@ function hBlockHtml(h, img, hFoto) {
     </div>`;
   }
 function resumenHtml(hs) { return hs.length ? `<table class="sg"><thead><tr><th>Hallazgo</th><th>Equipo / punto</th><th>Compromiso</th><th>Atendido</th><th>Cerrado</th><th>Estatus</th></tr></thead><tbody>${hs.map(h => `<tr><td>${esc(h.folio)}</td><td>${esc(h.equipo)}</td><td>${fmtD(h.fecha_compromiso)}</td><td>${h.fecha_cierre ? fmtD(h.fecha_cierre) : '—'}</td><td>${h.fecha_verificacion && h.estatus === 'Cerrado' ? fmtD(h.fecha_verificacion) : '—'}</td><td>${esc(h.estatus)}${isVencido(h) ? ' (vencido)' : ''}</td></tr>`).join('')}</tbody></table>` : ''; }
-function openReport(html) {
+const REGEN = () => ({ Inspecciones: informe, Sitios: informeSitio, Hallazgos: informeObs, Mitigaciones: informeMrc });
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function openReportWindow(html) {
   const w = window.open('', '_blank');
-  if (!w) { toast('Permite las ventanas emergentes para generar el informe', true); return; }
+  if (!w) { toast('Permite las ventanas emergentes para descargar el informe', true); return; }
   w.document.open(); w.document.write(html); w.document.close();
 }
+// El informe se muestra dentro de la app (así "Cerrar" siempre funciona, también en la app instalada)
+function openReport(html, t, r) {
+  const old = $('#repov'); if (old) old.remove(); else { history.pushState({ rep: 1 }, ''); S.repPushed = true; }
+  if (!canGPS()) html = html.replace(/<span>Ubicación del equipo:[^<]*<\/span>/g, '<span></span>');
+  const canSign = isRP() && r && !r.firma_rp;
+  const ov = document.createElement('div'); ov.id = 'repov'; ov.className = 'repov';
+  ov.innerHTML = `<div class="repbar"><button class="btn pri" id="repPrint">Descargar / imprimir PDF</button>
+    ${canSign ? '<button class="btn ok" id="repSign">✍️ Firmar</button>' : isRP() && r && r.firma_rp ? `<span class="repok">✔ Firmado ${esc(fmtDT(r.firma_rp_fecha))}</span>` : ''}
+    <button class="btn" id="repClose">Cerrar</button></div><iframe id="repfr" title="Informe"></iframe>`;
+  document.body.appendChild(ov); document.body.classList.add('noscroll');
+  const fr = ov.querySelector('iframe');
+  fr.srcdoc = html.replace('</head>', '<style>body>.bar{display:none!important}body{background:#e9e9e9}</style></head>');
+  $('#repClose').onclick = () => closeReport();
+  $('#repPrint').onclick = () => {
+    if (isIOS()) return openReportWindow(html);
+    try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { openReportWindow(html); }
+  };
+  if (canSign) $('#repSign').onclick = async () => {
+    if (!S.me.firma) { closeReport(); return firmarDocs([]); }
+    $('#repSign').disabled = true;
+    await firmarDocs([{ t, r }]);
+    const fresh = S[t].find(x => x.id === r.id); if (fresh) REGEN()[t](fresh);
+  };
+}
+function closeReport(fromPop) {
+  const ov = $('#repov'); if (ov) ov.remove();
+  document.body.classList.remove('noscroll');
+  if (S.repPushed) { S.repPushed = false; if (!fromPop) history.back(); }
+}
+window.addEventListener('popstate', () => { if ($('#repov')) closeReport(true); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#repov')) closeReport(); });
 function informe(r) {
   if (!r) return;
   const abs = u => new URL(u, location.href).href;
@@ -955,7 +990,7 @@ function informe(r) {
   const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Inspección EPP ${esc(r.folio)} - ${esc(r.trabajador)}</title>
 <style>
 ${REPORT_CSS}</style></head><body>
-<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="window.close();setTimeout(function(){if(!window.closed){document.body.innerHTML='<p style=&quot;font:16px sans-serif;padding:30px;text-align:center&quot;>Ya puedes cerrar esta pestaña y volver a la app.</p>'}},300)">Cerrar</button></div>
 <div class="page">
  <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz Construcciones y Proyectos"><h1>PLANTA SOLAR FOTOVOLTAICA<br>SOLEM 1 Y SOLEM 2</h1><div class="folio">Folio ${esc(r.folio)}<br>${esc(r.planta)}</div></div>
  <div class="tt">INSPECCION DE <b>EPP AL PERSONAL</b></div>
@@ -976,9 +1011,7 @@ ${REPORT_CSS}</style></head><body>
  <div class="meta"><span>Ubicación del equipo: ${r.lat && r.lng ? `${esc(r.lat)}, ${esc(r.lng)}${r.precision_m ? ' (±' + esc(r.precision_m) + ' m)' : ''}` : esc(r.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
  ${annex}
 </div></body></html>`;
-  const w = window.open('', '_blank');
-  if (!w) { toast('Permite las ventanas emergentes para generar el informe', true); return; }
-  w.document.open(); w.document.write(html); w.document.close();
+  openReport(html, 'Inspecciones', r);
 }
 
 /* ---------------- inicio: elegir tipo de inspección ---------------- */
@@ -1017,7 +1050,7 @@ function renderSitio() {
   const editing = !!SF.id;
   $('#main').innerHTML = `<section class="view form">
     ${editing ? `<div class="banner">Editando la inspección de sitio <b>${esc(SF.folio)}</b> <button class="lnk" id="sCancelEdit">Cancelar edición</button></div>` : ''}
-    <h2 class="ftitle">Inspección de sitio de trabajo</h2>
+    ${isVis() ? '<div class="banner">Modo visitante: puedes ver cómo funciona este formulario, pero no se guarda nada.</div>' : ''}<h2 class="ftitle">Inspección de sitio de trabajo</h2>
     <div class="grid">
       <label class="f">Fecha<input type="date" id="sFecha" value="${esc(SF.fecha)}"></label>
       <label class="f">Hora<input type="time" id="sHora" value="${esc(SF.hora)}"></label>
@@ -1089,6 +1122,7 @@ function bindSitio() {
   if ($('#sCancelEdit')) $('#sCancelEdit').onclick = () => { SF = ls.get('epp_draft_sitio', null) || blankSitio(); if (SF.id) SF = blankSitio(); renderSitio(); };
 }
 async function saveSitio() {
+  if (bloqueoVisita()) return;
   const errs = [];
   if (!SF.fecha) errs.push(['#sFecha', 'Falta la fecha']);
   if (!SF.actividad.trim()) errs.push(['#sAct', 'Falta el nombre de la actividad']);
@@ -1169,7 +1203,7 @@ function openSitio(id) {
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Sitio de trabajo ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
     <dl class="kv"><dt>Actividad</dt><dd>${esc(r.actividad)}</dd><dt>Empresa</dt><dd>${esc(r.empresa)}</dd><dt>Responsable</dt><dd>${esc(r.responsable)}</dd><dt>Supervisor</dt><dd>${esc(r.supervisor)}</dd>
-    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${r.tiempo_cierre.split(' | ').map(esc).join('<br>')}</dd>` : ''}${canView() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}<dt>Firma Resp. de planta</dt><dd>${r.firma_rp ? `${esc(r.firma_rp_nombre)} · ${fmtDT(r.firma_rp_fecha)}` : 'Pendiente'}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
+    ${r.tiempo_cierre ? `<dt>Tiempo de cierre</dt><dd>${r.tiempo_cierre.split(' | ').map(esc).join('<br>')}</dd>` : ''}${canGPS() ? `<dt>Ubicación</dt><dd>${geoTxt(r)}</dd>` : ''}<dt>Firma Resp. de planta</dt><dd>${r.firma_rp ? `${esc(r.firma_rp_nombre)} · ${fmtDT(r.firma_rp_fecha)}` : 'Pendiente'}</dd>${r.observaciones ? `<dt>Observaciones</dt><dd>${esc(r.observaciones)}</dd>` : ''}</dl>
     <ul class="ilist">${SQ.map((q, i) => { const a = r[q.k] || '—'; const cls = a === 'N/A' ? 'rNA' : isBad(q, a) ? 'rM' : 'rB'; return `<li><span class="mini ${cls}">${esc(a)}</span><span><b>${i + 1}.</b> ${esc(q.q)}${r[q.k + '_obs'] ? `<br><i class="mut">${esc(r[q.k + '_obs'])}</i>` : ''}${r[q.k + '_foto'] ? `<br><img src="${esc(photoSrc(r[q.k + '_foto']))}" alt="">` : ''}</span></li>`; }).join('')}</ul>
     ${hs.length ? `<h3>Hallazgos generados</h3><ul class="hl">${hs.map(h => `<li><button class="lnk" data-oh="${esc(h.id)}">${esc(h.folio)} · ${esc(h.equipo)}</button> ${statusPill(h)}</li>`).join('')}</ul>` : ''}
     ${(r.firma_responsable || r.firma_supervisor) ? `<h3>Firmas</h3><div class="pics">${r.firma_responsable ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_responsable))}" alt=""><figcaption>Responsable: ${esc(r.responsable)}</figcaption></figure>` : ''}${r.firma_supervisor ? `<figure><img class="sigimg" src="${esc(photoSrc(r.firma_supervisor))}" alt=""><figcaption>Supervisor: ${esc(r.supervisor)}</figcaption></figure>` : ''}</div>` : ''}
@@ -1217,7 +1251,7 @@ table.t td.pq{text-align:left}.t td.rt{width:40px}.t td.rt span{width:auto;min-w
 .t td.rN{background:#e6e6e6}.res{margin-top:8px;font-size:11.5px}.nc{color:#be1e37;font-weight:700}
 .ev h2{font-size:14px;margin:6px 0 10px;color:#be1e37}.ev figure{display:inline-block;width:31.3%;margin:0 1% 10px;vertical-align:top;break-inside:avoid}.ev img{width:100%;border:1px solid #aaa}.ev figcaption{font-size:10.5px;line-height:1.25}
 </style></head><body>
-<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="window.close();setTimeout(function(){if(!window.closed){document.body.innerHTML='<p style=&quot;font:16px sans-serif;padding:30px;text-align:center&quot;>Ya puedes cerrar esta pestaña y volver a la app.</p>'}},300)">Cerrar</button></div>
 <div class="page">
  <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz Construcciones y Proyectos"><h1>PLANTA SOLAR FOTOVOLTAICA<br>SOLEM 1 Y SOLEM 2</h1><div class="folio">Folio ${esc(r.folio)}<br>${esc(r.planta)}</div></div>
  <div class="tt">INSPECCION DE <b>SITIO DE TRABAJO</b></div>
@@ -1236,7 +1270,7 @@ table.t td.pq{text-align:left}.t td.rt{width:40px}.t td.rt span{width:auto;min-w
  ${fotos ? `<div class="ev pb"><h2>Evidencia fotográfica · ${esc(r.folio)}</h2>${fotos}</div>` : ''}
  ${annex}
 </div></body></html>`;
-  openReport(html);
+  openReport(html, 'Sitios', r);
 }
 
 /* reportes del módulo de sitios (coordinador) */
@@ -1294,8 +1328,12 @@ function renderReportesSitio() {
    OBSERVACIÓN HSE · MITIGACIÓN DE RIESGOS CRÍTICOS · FIRMAS DEL RESPONSABLE DE PLANTA
    ===================================================================== */
 const isRP = () => S.me && S.me.rol === 'responsable';
-const canView = () => isCoord() || isRP();
-const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor', responsable: 'Responsable de planta' };
+const isVis = () => S.me && S.me.rol === 'visitante';
+const canView = () => isCoord() || isRP() || isVis();      // consultar informes y reportes
+const canGPS = () => isCoord() || isRP();                  // la ubicación GPS no se muestra a visitantes
+const soloLectura = () => isRP() || isVis();
+function bloqueoVisita() { if (!isVis()) return false; toast('Usuario visitante: puedes recorrer la app, pero no se guarda nada.', true); return true; }
+const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor', responsable: 'Responsable de planta', visitante: 'Visitante (solo consulta)' };
 const RP_CARGO = 'Responsable de Operación y Mantenimiento · PSFV Solem 1 y Solem 2';
 const rpNombre = () => (live('Usuarios').find(u => u.rol === 'responsable' && u.activo !== 'No') || {}).nombre || 'Ing. Leonardo Guzmán';
 const fmtDT = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : `${fmtD(ymd(d))} ${hm(d)}`; };
@@ -1400,7 +1438,7 @@ function renderObs() {
   OF = Object.assign(blankObs(), OF); if (!Array.isArray(OF.peligros)) OF.peligros = [];
   const pos = OF.tipo === 'Observación positiva', corr = OF.corregido === 'Sí';
   $('#main').innerHTML = `<section class="view form">
-    <h2 class="ftitle">Observación HSE</h2>
+    ${isVis() ? '<div class="banner">Modo visitante: puedes ver cómo funciona este formulario, pero no se guarda nada.</div>' : ''}<h2 class="ftitle">Observación HSE</h2>
     <p class="legend">Para riesgos <b>no significativos</b> (6.4.1). Si la condición requiere <b>suspender la actividad</b>, registra una <a href="#mrc/nuevamrc">Mitigación de riesgo crítico</a>.</p>
     <div class="sec"><div class="sechd"><h2>Identificación</h2></div><div class="grid">
       <label class="f">Compañía<span class="cwrap"><input id="oComp" value="${esc(OF.compania)}" autocomplete="off"></span></label>
@@ -1466,6 +1504,7 @@ function bindObs() {
 }
 function renderObsKeep() { const y = window.scrollY; renderObs(); window.scrollTo(0, y); }
 async function saveObs() {
+  if (bloqueoVisita()) return;
   const pos = OF.tipo === 'Observación positiva', corr = OF.corregido === 'Sí', errs = [];
   if (!OF.compania.trim()) errs.push(['#oComp', 'Falta la compañía']);
   if (!pos && !OF.nombre.trim()) errs.push(['#oNom', 'Falta el nombre del trabajador observado']);
@@ -1529,7 +1568,7 @@ function informeObs(h) {
 .of td.txt{height:46px;white-space:pre-wrap}.of .add{background:#fff6f7}.tag2{font-size:9.5px;color:#be1e37;font-weight:700}
 .sigs3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:26px;margin-top:26px;text-align:center;align-items:end}.sigs3 img{height:60px;max-width:100%;object-fit:contain}.sigs3 .ln{border-top:1px solid #222;padding-top:3px;font-size:11px}.sigs3 .nm{font-size:10px;color:#444}
 </style></head><body>
-<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="window.close();setTimeout(function(){if(!window.closed){document.body.innerHTML='<p style=&quot;font:16px sans-serif;padding:30px;text-align:center&quot;>Ya puedes cerrar esta pestaña y volver a la app.</p>'}},300)">Cerrar</button></div>
 <div class="page">
  <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz"><h1>FORMATO DE<br>OBSERVACIÓN HSE</h1><div class="folio">Folio ${esc(h.folio)}<br>${esc(ORIGEN_TXT[v.o])}</div></div>
  <table class="of"><tr><th class="bar" colspan="4">Identificación</th></tr>
@@ -1562,7 +1601,7 @@ function informeObs(h) {
  <div class="sigs3">${sig(v.firmaSup, 'Supervisor de Seguridad', v.supervisor)}${sig(v.firmaTrab, 'Trabajador', v.nombre)}${rpSigHtml(h, img, 'Responsable de planta')}</div>
  <div class="meta"><span>${esc(RP_CARGO)}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
 </div></body></html>`;
-  openReport(html);
+  openReport(html, 'Hallazgos', h);
 }
 
 // Bloque de firma del Responsable de planta (va en los 4 formatos)
@@ -1584,7 +1623,7 @@ function renderMrc() {
   MF = Object.assign(blankMrc(), MF); if (!Array.isArray(MF.peligros)) MF.peligros = [];
   $('#main').innerHTML = `<section class="view form">
     ${MF.hallazgo_id ? `<div class="banner">Reclasificación del hallazgo <b>${esc(MF.hallazgo_folio)}</b> como riesgo significativo <button class="lnk" id="mUnlink">Quitar vínculo</button></div>` : ''}
-    <h2 class="ftitle">Mitigación de riesgos críticos</h2>
+    ${isVis() ? '<div class="banner">Modo visitante: puedes ver cómo funciona este formulario, pero no se guarda nada.</div>' : ''}<h2 class="ftitle">Mitigación de riesgos críticos</h2>
     <p class="legend crit">Riesgo <b>significativo</b> (6.4.2): implementa controles de inmediato. Si no es posible mantener la actividad en condiciones seguras, <b>suspéndela</b>. Solo podrá reanudarse cuando el Operador verifique las condiciones.</p>
     <div class="sec"><div class="grid">
       <label class="f">Fecha<input type="date" id="mFecha" value="${esc(MF.fecha)}"></label>
@@ -1641,6 +1680,7 @@ function bindMrc() {
   $('#mClear').onclick = () => confirmBox('¿Limpiar el formulario? Se perderá lo capturado.', 'Limpiar', () => { MF = blankMrc(); ls.del('epp_draft_mrc'); renderMrc(); });
 }
 async function saveMrc() {
+  if (bloqueoVisita()) return;
   const errs = [];
   if (!MF.fecha) errs.push(['#mFecha', 'Falta la fecha']);
   if (!MF.hora) errs.push(['#mHora', 'Falta la hora de identificación']);
@@ -1718,7 +1758,7 @@ function openMrc(id) {
       <dt>Actividad suspendida</dt><dd>${esc(m.suspendida)}${m.hora_suspension ? ' a las ' + esc(m.hora_suspension) : ''}</dd><dt>Controles inmediatos</dt><dd>${esc(m.controles)}</dd>
       <dt>Compromiso de mejora</dt><dd>${esc(m.compromiso)}</dd>
       ${m.estatus === 'Cerrada' ? `<dt>Reanudación / cierre</dt><dd>${fmtD(m.fecha_cierre)} ${esc(m.hora_cierre)} · verificó ${esc(m.verifico)} · ${mrcHoras(m)}<br>${esc(m.nota_cierre)}</dd>` : ''}
-      ${canView() ? `<dt>Ubicación GPS</dt><dd>${geoTxt(m)}</dd>` : ''}
+      ${canGPS() ? `<dt>Ubicación GPS</dt><dd>${geoTxt(m)}</dd>` : ''}
       <dt>Firma Responsable de planta</dt><dd>${m.firma_rp ? `${esc(m.firma_rp_nombre)} · ${fmtDT(m.firma_rp_fecha)}` : 'Pendiente'}</dd></dl>
     <div class="pics">${m.foto ? `<figure><img src="${esc(photoSrc(m.foto))}" alt=""><figcaption>Evidencia</figcaption></figure>` : ''}${m.foto_cierre ? `<figure><img src="${esc(photoSrc(m.foto_cierre))}" alt=""><figcaption>Cierre</figcaption></figure>` : ''}</div>
     <div class="acts">${canView() ? '<button class="btn pri" data-a="pdf">Formato PDF</button>' : ''}${isRP() && !m.firma_rp ? '<button class="btn ok" data-a="firmar">Firmar de enterado</button>' : ''}
@@ -1757,7 +1797,7 @@ function informeMrc(m) {
 .sigs4{display:grid;grid-template-columns:1fr 1fr;gap:28px 60px;margin-top:26px;text-align:center;align-items:end}.sigs4 img{height:60px;max-width:100%;object-fit:contain}.sigs4 .ln{border-top:1px solid #222;padding-top:3px}.sigs4 .nm{font-size:10.5px;color:#444}
 .ccp{font-size:10.5px;margin-top:18px}.ev img{max-height:220px;max-width:48%;border:1px solid #aaa;margin-right:8px}
 </style></head><body>
-<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="close()">Cerrar</button></div>
+<div class="bar"><button onclick="print()">Descargar / imprimir PDF</button><button class="g" onclick="window.close();setTimeout(function(){if(!window.closed){document.body.innerHTML='<p style=&quot;font:16px sans-serif;padding:30px;text-align:center&quot;>Ya puedes cerrar esta pestaña y volver a la app.</p>'}},300)">Cerrar</button></div>
 <div class="page mt">
  <div class="hd"><img src="${esc(abs('logo.jpg'))}" alt="Ortiz"><h1>FORMATO DE MITIGACIÓN<br>DE RIESGOS CRÍTICOS</h1><div class="folio">Folio ${esc(m.folio)}<br>${esc(m.planta)}</div></div>
  <div class="rw" style="justify-content:flex-end"><div style="flex:0 0 auto">Fecha <span class="u" style="min-width:140px">${fmtD(m.fecha)}</span> &nbsp; Hora de identificación <span class="u" style="min-width:70px">${esc(m.hora)}</span></div></div>
@@ -1778,7 +1818,7 @@ function informeMrc(m) {
  <div class="ccp">Ccp. Expediente del Trabajador.<br>Ccp. Archivo</div>
  <div class="meta"><span>Ubicación del equipo: ${m.lat && m.lng ? `${esc(m.lat)}, ${esc(m.lng)}` : esc(m.ubicacion_estado || 'No registrada')}</span><span>Generado ${fmtD(today())} ${hm(new Date())} por ${esc(S.me.nombre)}</span></div>
 </div></body></html>`;
-  openReport(html);
+  openReport(html, 'Mitigaciones', m);
 }
 
 /* ---------- FIRMAS DEL RESPONSABLE DE PLANTA ---------- */
@@ -1793,6 +1833,7 @@ function docsFirma() {
 const pendientesFirma = () => docsFirma().filter(d => !d.r.firma_rp);
 async function firmarDocs(docs) {
   if (!S.me.firma) { toast('Primero registra tu firma en "Mi firma"', true); location.hash = '#firmas/mifirma'; return; }
+  if (!docs.length) return;
   const ts = nowISO();
   for (const d of docs) { const cur = S[d.t].find(x => x.id === d.r.id); if (cur && !cur.firma_rp) await save(d.t, { ...cur, firma_rp: S.me.firma, firma_rp_nombre: S.me.nombre, firma_rp_fecha: ts }, { silent: true }); }
   closeModal(); render(); queueSync(200); toast(`${docs.length} documento(s) firmado(s)`);
@@ -1881,7 +1922,7 @@ function renderUsuarios() {
   $('#main').innerHTML = `<section class="view">
     <h2>Usuarios de la app</h2>
     <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador es el único que cierra hallazgos y edita o elimina registros. El <b>Responsable de planta</b> consulta todo, ve reportes y firma de enterado cada documento.</p>
-    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
+    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option><option value="visitante">Visitante (solo consulta, no guarda nada)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
     <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${ROLES[u.rol] || 'Supervisor'}${u.rol === 'responsable' ? (u.firma ? ' · firma registrada' : ' · <span class="red">sin firma registrada</span>') : ''}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
       <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
   </section>`;
