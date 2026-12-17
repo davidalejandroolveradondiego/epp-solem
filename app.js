@@ -87,11 +87,19 @@ async function loadLocal() {
   const m = await DB.get('meta', 'lastSync'); S.lastSync = m ? m.v : null;
 }
 
+const freshR = (t, r) => S[t].find(x => x.id === r.id) || r;
 async function save(t, rec, { silent } = {}) {
   if (isVis()) { bloqueoVisita(); throw new Error('visitante'); }
+  const prev = S[t].find(r => r.id === rec.id), k = t + ':' + rec.id;
+  const ob = await DB.get('outbox', k);
+  let f = null; // null = registro completo (nuevo)
+  if (prev && prev !== rec && !(ob && !Array.isArray(ob.f))) {
+    const ch = Object.keys(rec).filter(x => x !== 'actualizado_en' && String(rec[x] ?? '') !== String(prev[x] ?? ''));
+    f = ch.length ? [...new Set([...((ob && ob.f) || []), ...ch])] : ((ob && ob.f) || null);
+  }
   rec.actualizado_en = nowISO();
   await DB.put(t, rec);
-  await DB.put('outbox', { k: t + ':' + rec.id, t, id: rec.id });
+  await DB.put('outbox', { k, t, id: rec.id, f });
   const i = S[t].findIndex(r => r.id === rec.id);
   if (i >= 0) S[t][i] = rec; else S[t].push(rec);
   S.pending = (await DB.all('outbox')).length;
@@ -150,6 +158,8 @@ async function sync() {
       S[t] = rows;
     }
     S.lastSync = nowISO(); await DB.put('meta', { k: 'lastSync', v: S.lastSync });
+    // ficha abierta (sin formulario encima): se vuelve a pintar con los datos nuevos
+    if (S.modalRef && !$('#modalWrap').classList.contains('hide') && !$('#mOk') && !$('#cOk')) { try { S.modalRef[0](S.modalRef[1]); } catch (e) { } }
     S.pending = (await DB.all('outbox')).length;
     if (S.me) { const u = S.Usuarios.find(x => x.id === S.me.id); if (u && (u.eliminado === 'TRUE' || u.activo === 'No') && u.rol !== 'coordinador') { S.me = null; S.pin = null; localStorage.removeItem('epp_me'); EPPSync.setSession('', ''); S.loginMsg = 'Tu usuario fue dado de baja por el coordinador.'; } else if (u) { S.me = u; ls.set('epp_me', { id: u.id, pin: S.pin }); } }
   } catch (e) {
@@ -616,6 +626,7 @@ function renderHallazgos() {
 }
 
 function openHallazgo(id) {
+  S.modalRef = [openHallazgo, id];
   const h = S.Hallazgos.find(x => x.id === id); if (!h) return;
   const seg = live('Seguimiento').filter(s => s.hallazgo_id === id).sort((a, b) => String(a.creado_en).localeCompare(b.creado_en));
   const open = h.estatus === 'Abierto' || h.estatus === 'En proceso';
@@ -690,27 +701,27 @@ function formModal(title, fields, onOk, okLabel = 'Guardar', caption = null) {
 function hAvance(h) {
   formModal('Registrar avance', [{ k: 'avance', label: 'Avance o acción realizada', type: 'textarea', req: true }, { k: 'foto', label: 'Foto (opcional)', type: 'foto' }], async v => {
     await addSeg(h, v.avance, 'En proceso', v.foto);
-    await save('Hallazgos', { ...h, estatus: 'En proceso' }, { silent: true });
+    await save('Hallazgos', { ...freshR('Hallazgos', h), estatus: 'En proceso' }, { silent: true });
     toast('Avance registrado');
   }, 'Guardar', [`Avance ${h.folio} — ${h.equipo}`, `${fmtD(today())} ${hm(new Date())} · ${S.me.nombre}`]);
 }
 function hAtender(h) {
   formModal('Marcar como atendido', [{ k: 'fecha', label: 'Fecha en que se atendió', type: 'date', v: today(), req: true }, { k: 'nota', label: 'Qué se hizo (nota de cierre)', type: 'textarea', req: true }, { k: 'foto', label: 'Foto de cierre', type: 'foto', req: true }], async v => {
-    await save('Hallazgos', { ...h, estatus: 'Por verificar', fecha_cierre: v.fecha, nota_cierre: v.nota, foto_cierre: v.foto }, { silent: true });
+    await save('Hallazgos', { ...freshR('Hallazgos', h), estatus: 'Por verificar', fecha_cierre: v.fecha, nota_cierre: v.nota, foto_cierre: v.foto }, { silent: true });
     await addSeg(h, 'Atendido: ' + v.nota, 'Por verificar', v.foto);
     toast('Hallazgo enviado a "Por verificar"');
   }, 'Enviar a verificación', [`Cierre ${h.folio} — ${h.equipo}`, `${fmtD(today())} ${hm(new Date())} · ${h.trabajador} · ${h.planta}`]);
 }
 function hCerrar(h) {
   formModal('Cerrar hallazgo', [{ k: 'com', label: 'Comentario de verificación (opcional)', type: 'textarea' }], async v => {
-    await save('Hallazgos', { ...h, estatus: 'Cerrado', verifico: S.me.nombre, fecha_verificacion: today(), comentario_verificacion: v.com }, { silent: true });
+    await save('Hallazgos', { ...freshR('Hallazgos', h), estatus: 'Cerrado', verifico: S.me.nombre, fecha_verificacion: today(), comentario_verificacion: v.com }, { silent: true });
     await addSeg(h, 'Cierre verificado' + (v.com ? ': ' + v.com : ''), 'Cerrado');
     toast('Hallazgo cerrado');
   }, 'Cerrar definitivamente');
 }
 function hRegresar(h) {
   formModal(h.estatus === 'Cerrado' ? 'Reabrir hallazgo' : 'Regresar a pendiente', [{ k: 'com', label: 'Motivo', type: 'textarea', req: true }, { k: 'fc', label: 'Nueva fecha compromiso', type: 'date', v: addDays(today(), 3), req: true }], async v => {
-    await save('Hallazgos', { ...h, estatus: 'En proceso', fecha_compromiso: v.fc, verifico: '', fecha_verificacion: '', comentario_verificacion: v.com }, { silent: true });
+    await save('Hallazgos', { ...freshR('Hallazgos', h), estatus: 'En proceso', fecha_compromiso: v.fc, verifico: '', fecha_verificacion: '', comentario_verificacion: v.com }, { silent: true });
     await addSeg(h, 'Regresado por el coordinador: ' + v.com, 'En proceso');
     toast('Hallazgo regresado a pendientes');
   });
@@ -724,14 +735,14 @@ function hEditar(h) {
   ], async v => {
     const re = v.prioridad !== h.prioridad;
     if (re && v.fecha_compromiso === h.fecha_compromiso) v.fecha_compromiso = plazo(h.fecha_deteccion, v.prioridad);
-    await save('Hallazgos', { ...h, ...v }, { silent: true });
+    await save('Hallazgos', { ...freshR('Hallazgos', h), ...v }, { silent: true });
     if (re) await addSeg(h, `Reclasificado de ${h.prioridad || 'sin clasificar'} a ${v.prioridad}`, h.estatus);
     toast(re ? 'Hallazgo reclasificado' : 'Hallazgo actualizado');
   });
 }
 function hEliminar(h) {
   confirmBox(`¿Eliminar el hallazgo ${h.folio}? Esta acción no se puede deshacer desde la app.`, 'Eliminar', async () => {
-    await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true }); closeModal(); render(); queueSync(300); toast('Hallazgo eliminado');
+    await save('Hallazgos', { ...freshR('Hallazgos', h), eliminado: 'TRUE' }, { silent: true }); closeModal(); render(); queueSync(300); toast('Hallazgo eliminado');
   });
 }
 
@@ -757,6 +768,7 @@ function renderHistorial() {
   $$('[data-i]').forEach(tr => { tr.onclick = () => openInspeccion(tr.dataset.i); tr.onkeydown = e => { if (e.key === 'Enter') openInspeccion(tr.dataset.i); }; });
 }
 function openInspeccion(id) {
+  S.modalRef = [openInspeccion, id];
   const r = S.Inspecciones.find(x => x.id === id); if (!r) return;
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Inspección ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
@@ -775,7 +787,7 @@ function openInspeccion(id) {
     if (a.dataset.a === 'edit') { F = { id: r.id, folio: r.folio, supervisor: r.supervisor, fecha: r.fecha, hora: r.hora, trabajador: r.trabajador, empresa: r.empresa, puesto: r.puesto, planta: r.planta, rate: {}, obs: {}, foto: {}, dias: parseDias(r), observaciones: r.observaciones, notificado: r.notificado, firma_t: r.firma_trabajador || '', firma_s: r.firma_supervisor || '' }; ITEMS.forEach(([k]) => { if (r[k]) F.rate[k] = r[k]; if (r[k + '_obs']) F.obs[k] = r[k + '_obs']; if (r[k + '_foto']) F.foto[k] = r[k + '_foto']; }); closeModal(); location.hash = '#epp/nueva'; render(); }
     if (a.dataset.a === 'del') confirmBox(`¿Eliminar la inspección ${r.folio}${hs.length ? ' y sus ' + hs.length + ' hallazgo(s)' : ''}?`, 'Eliminar', async () => {
       await save('Inspecciones', { ...r, eliminado: 'TRUE' }, { silent: true });
-      for (const h of hs) await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true });
+      for (const h of hs) await save('Hallazgos', { ...freshR('Hallazgos', h), eliminado: 'TRUE' }, { silent: true });
       closeModal(); render(); queueSync(300); toast('Inspección eliminada');
     });
   };
@@ -1199,6 +1211,7 @@ function renderHistSitios(tabs) {
 }
 
 function openSitio(id) {
+  S.modalRef = [openSitio, id];
   const r = S.Sitios.find(x => x.id === id); if (!r) return;
   const hs = live('Hallazgos').filter(h => h.inspeccion_id === id);
   modal(`<div class="mhd"><div><h2>Sitio de trabajo ${esc(r.folio)}</h2><div class="mut sm">${fmtD(r.fecha)} ${esc(r.hora)} · ${esc(r.planta)}</div></div></div>
@@ -1222,7 +1235,7 @@ function openSitio(id) {
     }
     if (a.dataset.a === 'del') confirmBox(`¿Eliminar la inspección de sitio ${r.folio}${hs.length ? ' y sus ' + hs.length + ' hallazgo(s)' : ''}?`, 'Eliminar', async () => {
       await save('Sitios', { ...r, eliminado: 'TRUE' }, { silent: true });
-      for (const h of hs) await save('Hallazgos', { ...h, eliminado: 'TRUE' }, { silent: true });
+      for (const h of hs) await save('Hallazgos', { ...freshR('Hallazgos', h), eliminado: 'TRUE' }, { silent: true });
       closeModal(); render(); queueSync(300); toast('Inspección de sitio eliminada');
     });
   };
@@ -1757,7 +1770,7 @@ async function saveMrc() {
   await save('Mitigaciones', m, { silent: true });
   if (m.hallazgo_id) {
     const h = S.Hallazgos.find(x => x.id === m.hallazgo_id);
-    if (h) { await addSeg(h, `Reclasificado como Mitigación de Riesgo Crítico ${m.folio}`, h.estatus); if (isCoord() && h.prioridad !== 'Crítico') await save('Hallazgos', { ...h, prioridad: 'Crítico', severidad: 'Alto' }, { silent: true }); }
+    if (h) { await addSeg(h, `Reclasificado como Mitigación de Riesgo Crítico ${m.folio}`, h.estatus); if (isCoord() && h.prioridad !== 'Crítico') await save('Hallazgos', { ...freshR('Hallazgos', h), prioridad: 'Crítico', severidad: 'Alto' }, { silent: true }); }
   }
   MF = blankMrc(); ls.del('epp_draft_mrc');
   toast(`Mitigación ${m.folio} guardada${navigator.onLine ? '' : ' · se enviará al tener señal'}`);
@@ -1790,6 +1803,7 @@ function renderMitigaciones() {
   if ($('#xM')) $('#xM').onclick = () => { S.repData = { mrc: list }; exportCSV('mitigaciones'); };
 }
 function openMrc(id) {
+  S.modalRef = [openMrc, id];
   const m = S.Mitigaciones.find(x => x.id === id); if (!m) return;
   modal(`<div class="mhd"><div><h2>Mitigación ${esc(m.folio)}</h2><div class="mut sm">${fmtD(m.fecha)} ${esc(m.hora)} · ${esc(m.planta)} · ${esc(m.ubicacion)}</div></div>${mrcPill(m)}</div>
     <dl class="kv"><dt>Trabajador</dt><dd>${esc(m.trabajador)} · ${esc(m.puesto)}</dd><dt>Empresa</dt><dd>${esc(m.empresa)}</dd><dt>Jefe directo</dt><dd>${esc(m.jefe_directo)}</dd><dt>Supervisor HSE</dt><dd>${esc(m.supervisor)}</dd>
@@ -1817,11 +1831,16 @@ function openMrc(id) {
       { k: 'fecha', label: 'Fecha de cierre / reanudación', type: 'date', v: today(), req: true }, { k: 'hora', label: 'Hora de cierre', type: 'time', v: hm(new Date()), req: true },
       { k: 'nota', label: 'Acciones realizadas y verificación del Operador', type: 'textarea', req: true }, { k: 'foto', label: 'Foto de evidencia de la atención', type: 'foto', req: true }
     ], async v => {
-      await save('Mitigaciones', { ...m, estatus: 'Cerrada', cond1: v.c1, cond2: v.c2, cond3: v.c3, cond4: v.c4, fecha_cierre: v.fecha, hora_cierre: v.hora, nota_cierre: v.nota, foto_cierre: v.foto, verifico: S.me.nombre }, { silent: true });
+      await save('Mitigaciones', { ...freshR('Mitigaciones', m), estatus: 'Cerrada', cond1: v.c1, cond2: v.c2, cond3: v.c3, cond4: v.c4, fecha_cierre: v.fecha, hora_cierre: v.hora, nota_cierre: v.nota, foto_cierre: v.foto, verifico: S.me.nombre }, { silent: true });
+      const h = m.hallazgo_id && S.Hallazgos.find(x => x.id === m.hallazgo_id && x.eliminado !== 'TRUE');
+      if (h && h.estatus !== 'Cerrado') {
+        await save('Hallazgos', { ...h, estatus: 'Cerrado', fecha_cierre: h.fecha_cierre || v.fecha, nota_cierre: h.nota_cierre || v.nota, foto_cierre: h.foto_cierre || v.foto, verifico: S.me.nombre, fecha_verificacion: v.fecha, comentario_verificacion: `Cerrado con la Mitigación de Riesgo Crítico ${m.folio}` }, { silent: true });
+        await addSeg(h, `Cerrado con la Mitigación de Riesgo Crítico ${m.folio}: ${v.nota}`, 'Cerrado', v.foto);
+      }
       toast('Mitigación cerrada: la actividad puede reanudarse');
     }, 'Cerrar mitigación', [`Cierre ${m.folio}`, `${fmtD(today())} ${hm(new Date())} · ${m.planta}`]);
-    if (act === 'reabrir') confirmBox(`¿Reabrir la mitigación ${m.folio}?`, 'Reabrir', async () => { await save('Mitigaciones', { ...m, estatus: 'Abierta', cond1: '', cond2: '', cond3: '', cond4: '', fecha_cierre: '', hora_cierre: '', verifico: '' }); });
-    if (act === 'del') confirmBox(`¿Eliminar la mitigación ${m.folio}?`, 'Eliminar', async () => { await save('Mitigaciones', { ...m, eliminado: 'TRUE' }, { silent: true }); render(); queueSync(300); toast('Mitigación eliminada'); });
+    if (act === 'reabrir') confirmBox(`¿Reabrir la mitigación ${m.folio}?`, 'Reabrir', async () => { await save('Mitigaciones', { ...freshR('Mitigaciones', m), estatus: 'Abierta', cond1: '', cond2: '', cond3: '', cond4: '', fecha_cierre: '', hora_cierre: '', verifico: '' }); });
+    if (act === 'del') confirmBox(`¿Eliminar la mitigación ${m.folio}?`, 'Eliminar', async () => { await save('Mitigaciones', { ...freshR('Mitigaciones', m), eliminado: 'TRUE' }, { silent: true }); render(); queueSync(300); toast('Mitigación eliminada'); });
   };
 }
 function informeMrc(m) {
@@ -1998,7 +2017,7 @@ function renderUsuarios() {
 
 /* ---------------- modal / toast ---------------- */
 function modal(html) { $('#modal').innerHTML = `<div class="mbox" role="dialog" aria-modal="true">${html}</div>`; $('#modalWrap').classList.remove('hide'); document.body.classList.add('noscroll'); $('#modal').scrollTop = 0; }
-function closeModal() { $('#modalWrap').classList.add('hide'); $('#modal').innerHTML = ''; document.body.classList.remove('noscroll'); }
+function closeModal() { S.modalRef = null; $('#modalWrap').classList.add('hide'); $('#modal').innerHTML = ''; document.body.classList.remove('noscroll'); }
 function confirmBox(msg, ok, fn) {
   modal(`<p class="big">${esc(msg)}</p><div class="acts"><button class="btn danger" id="cOk">${esc(ok)}</button><button class="btn" id="cNo">Cancelar</button></div>`);
   $('#cOk').onclick = async () => { closeModal(); await fn(); }; $('#cNo').onclick = closeModal;
@@ -2022,7 +2041,9 @@ function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.classNa
   sync();
   // pendientes: reintenta cada 20 s; sin pendientes: actualiza lo de los demás cada 2 min
   let tick = 0;
-  setInterval(() => { tick++; if (S.syncing) return; if (S.pending > 0 || tick % 6 === 0) sync(); }, 20000);
+  setInterval(() => { tick++; if (S.syncing) return; if (S.pending > 0 || (!document.hidden && tick % 2 === 0) || tick % 6 === 0) sync(); }, 20000);
+  // al cambiar de pantalla, traer cambios si la última descarga tiene más de 20 s
+  window.addEventListener('hashchange', () => { if (!S.syncing && (!S.lastSync || Date.now() - new Date(S.lastSync) > 20000)) queueSync(200); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data === 'epp-pushed') { loadLocal().then(() => { render(); sync(); }); } });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) queueSync(300); });
 })();

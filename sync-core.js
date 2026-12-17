@@ -64,11 +64,11 @@ self.EPPSync = (() => {
               const p = await get('photos', v); if (p) { photos[v] = p.data; size += p.data.length; }
             }
           }
-          batch.push({ t: o.t, r, k: o.k, ua: r.actualizado_en });
+          batch.push({ t: o.t, r, k: o.k, ua: r.actualizado_en, f: Array.isArray(o.f) ? o.f : null });
           if (size > 3.5e6 || batch.length >= 25) break;
         }
         if (!batch.length) break;
-        const resp = await fetch(cfg.API, { method: 'POST', body: JSON.stringify({ token: cfg.TOKEN, user: ses.user, pin: ses.pin || '', ops: batch.map(b => ({ t: b.t, r: b.r })), photos }) });
+        const resp = await fetch(cfg.API, { method: 'POST', body: JSON.stringify({ token: cfg.TOKEN, user: ses.user, pin: ses.pin || '', ops: batch.map(b => ({ t: b.t, r: b.r, f: b.f })), photos }) });
         const res = await resp.json();
         if (res && res.error === 'pin') { result.pinError = true; return result; }
         if (!res || !res.ok) throw new Error((res && res.error) || 'Error del servidor');

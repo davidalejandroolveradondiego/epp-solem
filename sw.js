@@ -1,6 +1,6 @@
 // Service worker: la app abre sin señal; las fotos ya vistas quedan guardadas; envía pendientes al recuperar internet.
 importScripts('config.js', 'sync-core.js');
-const VERSION = 'epp-solem-v8';
+const VERSION = 'epp-solem-v9';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'logo.jpg', 'sync-core.js'];
 
 self.addEventListener('install', e => {
