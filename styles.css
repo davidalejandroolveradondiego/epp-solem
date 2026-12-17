@@ -286,3 +286,26 @@ body.noscroll{overflow:hidden}
 .gh{margin:16px 0 6px;font-size:17px}.gh .n{font-size:13px;color:var(--mut)}
 #gres{margin-bottom:18px}
 #gres tr[data-go]{cursor:pointer}
+/* documentación de acceso */
+.acards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.acard{text-align:left;border:1px solid var(--line);border-left:5px solid #be1e37;border-radius:10px;background:var(--card);padding:12px 14px;color:var(--ink);display:flex;flex-direction:column;gap:6px;cursor:pointer}
+.acard:hover{box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.pill.pC{background:#5a0010;color:#fff}
+.liga .lk{width:100%;font-size:13px;padding:8px;border:1px dashed #be1e37;border-radius:8px;background:#fff8f9;margin:4px 0 8px}
+.row.wrap{flex-wrap:wrap;gap:8px}
+.aitem{border:1px solid var(--line);border-radius:10px;margin:8px 0;background:var(--card)}
+.aitem>summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 12px}
+.aitem>summary::-webkit-details-marker{display:none}
+.aitem[open]>summary{border-bottom:1px solid var(--line);background:#fafbfc;border-radius:10px 10px 0 0}
+.abody{padding:4px 12px 10px}
+.areq{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid #eef0f2}
+.areq:first-child{border-top:0}.areq .t{flex:1;min-width:0}
+.areq .a{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.sec>.areq:first-of-type{border-top:0}
+@media (max-width:640px){.areq{flex-direction:column}.areq .a{justify-content:flex-start}}
+.vimg{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center;background:#222;padding:10px}.vimg img{max-width:100%;height:auto}
+.vpdf{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#fff;background:#3a3a3a;padding:20px;text-align:center}
+#acQ{font-size:18px}
+#main tr[data-goemp]{cursor:pointer}
+.areq input[type=file],label.btn input[type=file]{display:none!important}
+.areq label.btn{cursor:pointer;margin:0}

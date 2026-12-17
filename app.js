@@ -9,7 +9,7 @@ const SECS = [
 const ITEMS = SECS.flatMap(s => s.items);
 const ITEM_NAME = Object.fromEntries(ITEMS);
 const RATES = ['B', 'R', 'M', 'N/A'];
-const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios', 'Mitigaciones'];
+const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios', 'Mitigaciones', 'AccEmpresas', 'AccItems', 'AccDocs'];
 const PLANTAS = ['Solem 1', 'Solem 2'];
 const TIEMPOS = [1, 3, 7, 15, 30];
 // Clasificación y plazos del procedimiento (6.4 y 6.5)
@@ -51,7 +51,7 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('epp-solem', 3);
+      const r = indexedDB.open('epp-solem', 4);
       r.onupgradeneeded = () => {
         const d = r.result, mk = (n, k) => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: k }); };
         TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k');
@@ -76,7 +76,7 @@ const DB = {
 };
 
 /* ---------------- estado ---------------- */
-const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], photos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
+const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], AccEmpresas: [], AccItems: [], AccDocs: [], photos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
 const live = t => S[t].filter(r => r.eliminado !== 'TRUE');
 const isCoord = () => S.me && S.me.rol === 'coordinador';
 
@@ -145,7 +145,7 @@ async function sync() {
     if (pr.rejected.length) toast('No se guardaron ' + pr.rejected.length + ' cambio(s): ' + pr.rejected[0].why, true);
     if (pr.pushed) await loadLocal();
     // 2) traer todo
-    const data = await api('GET');
+    const data = S.me && S.pin ? await api('POST', { action: 'pull', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin }) : await api('GET');
     if (!data || !data.ok) throw new Error(data && data.error || 'Error al descargar');
     const pend = new Set((await DB.all('outbox')).map(o => o.k));
     for (const t of TABLES) {
@@ -190,7 +190,7 @@ function status() {
   else if (S.syncErr) txt = S.syncErr;
   else if (!on) txt = 'Sin conexión · ' + (p ? p + ' cambio(s) se enviarán al tener señal' : 'todo guardado en el teléfono');
   else txt = 'Sincronizado' + (S.lastSync ? ' ' + fmtD(S.lastSync.slice(0, 10)) + ' ' + hm(new Date(S.lastSync)) : '') + (p ? ' · ' + p + ' pendiente(s)' : '');
-  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${S.mod === 'epp' ? live('Inspecciones').length + ' inspecciones de EPP' : S.mod === 'sitio' ? live('Sitios').length + ' inspecciones de sitio' : S.mod === 'obs' ? live('Hallazgos').length + ' observaciones HSE' : S.mod === 'mrc' ? live('Mitigaciones').length + ' mitigaciones' : live('Inspecciones').length + ' EPP · ' + live('Sitios').length + ' sitios · ' + live('Hallazgos').length + ' observaciones · ' + live('Mitigaciones').length + ' mitigaciones'} <button class="lnk" id="btnSync">Sincronizar</button>`;
+  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${S.mod === 'epp' ? live('Inspecciones').length + ' inspecciones de EPP' : S.mod === 'sitio' ? live('Sitios').length + ' inspecciones de sitio' : S.mod === 'obs' ? live('Hallazgos').length + ' observaciones HSE' : S.mod === 'mrc' ? live('Mitigaciones').length + ' mitigaciones' : S.mod === 'acc' ? live('AccEmpresas').length + ' empresas · ' + live('AccItems').filter(i => i.tipo === 'personal').length + ' personas registradas' : live('Inspecciones').length + ' EPP · ' + live('Sitios').length + ' sitios · ' + live('Hallazgos').length + ' observaciones · ' + live('Mitigaciones').length + ' mitigaciones'} <button class="lnk" id="btnSync">Sincronizar</button>`;
   $('#btnSync').onclick = () => sync();
 }
 
@@ -225,14 +225,15 @@ function login(u, pin) { S.loginMsg = ''; S.me = u; S.pin = pin; ls.set('epp_me'
 function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
 
 /* ---------------- router / shell ---------------- */
-const MODS = { epp: '🦺 Inspección de EPP', sitio: '🏗️ Inspección de sitio de trabajo', obs: '👁️ Observación HSE', mrc: '⛔ Mitigación de riesgos críticos', firmas: '✍️ Firmas del Responsable de planta' };
+const MODS = { acc: '🪪 Documentación de acceso', epp: '🦺 Inspección de EPP', sitio: '🏗️ Inspección de sitio de trabajo', obs: '👁️ Observación HSE', mrc: '⛔ Mitigación de riesgos críticos', firmas: '✍️ Firmas del Responsable de planta' };
 function navItems(mod = S.mod) {
   if (!MODS[mod]) return [];
   if (mod === 'firmas') return isRP() ? [['pendientes', 'Pendientes de firma'], ['firmados', 'Firmados'], ['mifirma', 'Mi firma']] : [];
+  if (mod === 'acc') { if (isVis()) return []; const a = [['empresas', 'Empresas'], ['revisar', `Por revisar`], ['consulta', 'Consulta de acceso']]; if (isCoord()) a.push(['usuarios', 'Usuarios']); return a; }
   const n = mod === 'obs' ? [['nuevaobs', 'Nueva observación'], ['hallazgos', 'Observaciones']]
     : mod === 'mrc' ? [['nuevamrc', 'Nueva mitigación'], ['mitigaciones', 'Mitigaciones']]
       : [[mod === 'epp' ? 'nueva' : 'captura', 'Nueva inspección'], ['hallazgos', 'Hallazgos'], ['historial', 'Historial']];
-  if (isRP()) n.shift(); // el Responsable de planta consulta y firma; no captura
+  if (isRP()) n.shift(); // el Responsable de planta consulta y firma; no captura (no aplica a Documentación de acceso)
   if (canView() && mod !== 'mrc') n.push(['reportes', 'Reportes']);
   if (isCoord()) n.push(['usuarios', 'Usuarios']);
   return n;
@@ -252,12 +253,12 @@ function render() {
   document.body.dataset.mod = S.mod || 'inicio';
   const hst = S.mod ? hallStats(modH()) : null, open = hst ? hst.vencidos + hst.pend : 0;
   $('#modbar').innerHTML = S.mod ? `<a href="#inicio" class="home">‹ Inicio</a><span class="modname">${MODS[S.mod]}</span>` : '';
-  const nav = $('#nav'); nav.innerHTML = navItems().map(([k, t]) => `<a href="#${S.mod}/${k}" class="${S.view === k ? 'on' : ''}">${t}${k === 'hallazgos' && open ? `<span class="ct">${open}</span>` : ''}</a>`).join('');
+  const nav = $('#nav'); nav.innerHTML = navItems().map(([k, t]) => `<a href="#${S.mod}/${k}" class="${S.view === k ? 'on' : ''}">${t}${k === 'hallazgos' && open ? `<span class="ct">${open}</span>` : ''}${k === 'revisar' && accPendientes().length ? `<span class="ct">${accPendientes().length}</span>` : ''}</a>`).join('');
   nav.scrollLeft = 0; const on = nav.querySelector('.on'); if (on && on.offsetLeft + on.offsetWidth > nav.clientWidth) nav.scrollLeft = on.offsetLeft - 20;
   $('#who').innerHTML = `${esc(S.me.nombre)} · ${ROLES[S.me.rol] || 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
   $('#logout').onclick = logout;
   document.body.dataset.view = S.view;
-  const fn = ({ inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
+  const fn = ({ empresas: renderAccEmpresas, revisar: renderAccRevisar, consulta: renderAccConsulta, inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
   try { fn(); }
   catch (e) {
     console.error(e);
@@ -1498,6 +1499,7 @@ function renderInicio() {
       ${card('#epp/nueva', '🦺', 'Inspección de EPP', 'Equipo de protección personal y herramientas del trabajador', `${live('Inspecciones').filter(r => r.fecha === hoy).length} hoy · ${st('epp')}`, draft('epp_draft'))}
       ${card('#sitio/captura', '🏗️', 'Inspección de sitio de trabajo', 'Permiso de trabajo, condiciones y actos inseguros, LOTO, comunicación…', `${live('Sitios').filter(r => r.fecha === hoy).length} hoy · ${st('sitio')}`, draft('epp_draft_sitio'))}
       ${card('#obs/nuevaobs', '👁️', 'Observación HSE', 'Riesgos no significativos · incluye todos los hallazgos de EPP y sitios', `${st('obs').replace('hallazgos abiertos', 'abiertas')}`, draft('epp_draft_obs'))}
+      ${isVis() ? '' : (() => { const emps = live('AccEmpresas'), docs = live('AccDocs'); let aut = 0, tot = 0; live('AccItems').forEach(i => { const e = emps.find(x => x.id === i.empresa_id); if (!e || i.tipo !== 'personal') return; tot++; if (accItemStatus(docs, e, i).autorizado) aut++; }); const rv = accPendientes().length; return card('#acc/' + (canRev() ? 'empresas' : 'consulta'), '🪪', 'Documentación de acceso', 'Cumplimiento de documentos del personal, empresas, vehículos y maquinaria · ligas para contratistas', `${emps.length} empresa(s) · personal autorizado: <b>${aut}</b> de ${tot}${rv && canRev() ? ` · <em>${rv} por revisar</em>` : ''}`, false); })()}
       ${card('#mrc/nuevamrc', '⛔', 'Mitigación de riesgos críticos', 'Riesgos significativos · control inmediato y reanudación verificada', `<b>${mrcOpen}</b> abierta(s)`, draft('epp_draft_mrc'))}
     </div>
     ${isCoord() && pend ? `<p class="mut sm" style="margin-top:14px">${pend} documento(s) pendientes de firma del Responsable de planta.</p>` : ''}
@@ -2035,6 +2037,229 @@ function renderReportesObs() {
   $('#xH').onclick = () => exportCSV('hallazgos'); $('#xP').onclick = () => window.print();
 }
 
+/* =====================================================================
+   DOCUMENTACIÓN DE ACCESO (IT-GOMX-SOLEM-007)
+   ===================================================================== */
+const canRev = () => isCoord() || (S.me && S.me.rev_docs === 'Sí' && S.me.rol !== 'visitante');
+const accEmp = id => live('AccEmpresas').find(e => e.id === id);
+const accLink = e => CFG.API + '?k=' + encodeURIComponent(e.clave);
+const ACC_PILL = { Aprobado: ['Aceptado', 'pB'], Rechazado: ['Rechazado', 'pM'], 'Por revisar': ['Por revisar', 'pV'], Falta: ['Falta', 'pA'], Vencido: ['Vencido', 'pC'], Completo: ['Completo', 'pB'], Incompleto: ['Incompleto', 'pM'], 'En revisión': ['En revisión', 'pV'] };
+const accPill = s => { const p = ACC_PILL[s] || [s, 'pA']; return `<span class="pill ${p[1]}">${p[0]}</span>`; };
+const reqName = (item, req) => { if (!item) { const [g, k] = String(req).split(':'); return ((ACC_REQS[g] || []).find(r => r.k === k) || {}).n || req; } return ((ACC_REQS[item.tipo] || []).find(r => r.k === req) || {}).n || req; };
+function accClave() { const a = new Uint8Array(24); crypto.getRandomValues(a); return [...a].map(b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join(''); }
+function accEmpStatus(e) {
+  const docs = live('AccDocs'), items = live('AccItems').filter(i => i.empresa_id === e.id);
+  const g = e.tipo === 'Propia' ? { s: 'Completo', ok: 0, total: 0, revisar: 0 } : accGroupStatus(docs, e.id, '', 'empresa', null);
+  const pers = items.filter(i => i.tipo === 'personal' || i.tipo === 'visita');
+  const aut = pers.filter(i => accItemStatus(docs, e, i).autorizado).length;
+  const rev = docs.filter(d => d.empresa_id === e.id && d.estado === 'Por revisar').length;
+  return { g, pers: pers.length, aut, rev, veh: items.filter(i => i.tipo === 'vehiculo').length, maq: items.filter(i => i.tipo === 'maquinaria').length };
+}
+const accPendientes = () => live('AccDocs').filter(d => d.estado === 'Por revisar' && accEmp(d.empresa_id));
+
+/* ---------- empresas ---------- */
+function renderAccEmpresas() {
+  if (S.accEmp && accEmp(S.accEmp)) return renderAccEmpresa(accEmp(S.accEmp));
+  const q = norm(S.accQ || '');
+  const list = live('AccEmpresas').filter(e => !q || norm(e.nombre).includes(q)).sort((a, b) => (a.tipo === 'Propia' ? -1 : 0) - (b.tipo === 'Propia' ? -1 : 0) || a.nombre.localeCompare(b.nombre, 'es'));
+  $('#main').innerHTML = `<section class="view wide">
+    <div class="row"><input class="search" id="accQ" placeholder="Buscar empresa…" value="${esc(S.accQ || '')}" style="flex:1;margin:0">${canRev() ? '<button class="btn pri" id="accNew">+ Nueva empresa / contratista</button>' : ''}</div>
+    <p class="mut sm">Cada empresa recibe su propia liga para subir documentos. Solo ve su información; nunca la de otras empresas.</p>
+    ${list.length ? `<div class="acards">${list.map(e => { const st = accEmpStatus(e); return `<button class="acard" data-emp="${esc(e.id)}">
+      <div class="hrow"><b>${esc(e.nombre)}</b>${e.tipo === 'Propia' ? '<span class="tag">Personal propio</span>' : accPill(st.g.s)}</div>
+      <div class="mut sm">${e.tipo === 'Propia' ? '' : `Documentación de empresa: ${st.g.ok}/${st.g.total} · `}Personal autorizado: <b>${st.aut}</b> de ${st.pers}${st.veh ? ` · ${st.veh} vehículo(s)` : ''}${st.maq ? ` · ${st.maq} maquinaria` : ''}</div>
+      ${st.rev ? `<div class="sm"><span class="pill pV">${st.rev} por revisar</span></div>` : ''}${e.liga_activa === 'No' ? '<div class="sm red">Liga desactivada</div>' : ''}</button>`; }).join('')}</div>`
+      : `<p class="empty">${live('AccEmpresas').length ? 'Ninguna empresa coincide.' : 'Aún no hay empresas. Agrega la primera con "Nueva empresa".'}</p>`}
+  </section>`;
+  $('#accQ').oninput = e => { S.accQ = e.target.value; const p = e.target.selectionStart; renderAccEmpresas(); const n = $('#accQ'); n.focus(); n.setSelectionRange(p, p); };
+  $$('[data-emp]').forEach(b => b.onclick = () => { S.accEmp = b.dataset.emp; renderAccEmpresas(); window.scrollTo(0, 0); });
+  if ($('#accNew')) $('#accNew').onclick = () => formModal('Nueva empresa / contratista', [
+    { k: 'nombre', label: 'Nombre de la empresa', req: true }, { k: 'tipo', label: 'Tipo', type: 'select', opts: ['Contratista', 'Propia (Solem / Grupo Ortiz)'], v: 'Contratista' },
+    { k: 'contacto', label: 'Contacto (quien subirá los documentos)' }, { k: 'telefono', label: 'Teléfono (para enviar la liga por WhatsApp)' }, { k: 'correo', label: 'Correo' }
+  ], async v => {
+    const nombre = canonical('empresa', v.nombre);
+    if (live('AccEmpresas').some(e => norm(e.nombre) === norm(nombre))) return toast('Esa empresa ya existe', true);
+    const e = { id: uid('AE'), nombre, tipo: v.tipo.startsWith('Propia') ? 'Propia' : 'Contratista', contacto: v.contacto, telefono: v.telefono, correo: v.correo, clave: accClave(), liga_activa: 'Sí', notas: '', creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
+    await save('AccEmpresas', e, { silent: true }); S.accEmp = e.id; toast('Empresa creada: comparte su liga para que suba documentos');
+  }, 'Crear empresa');
+}
+
+function renderAccEmpresa(e) {
+  const st = accEmpStatus(e), rev = canRev(), own = e.tipo === 'Propia';
+  const docs = live('AccDocs'), items = live('AccItems').filter(i => i.empresa_id === e.id);
+  const link = accLink(e);
+  const msg = `Hola${e.contacto ? ' ' + e.contacto : ''}. Para el acceso de ${e.nombre} a la PSFV Solem 1 y Solem 2, sube aquí la documentación requerida y revisa su estado: ${link}`;
+  const tel = String(e.telefono || '').replace(/\D/g, '');
+  $('#main').innerHTML = `<section class="view wide">
+    <button class="lnk" id="accBack">‹ Todas las empresas</button>
+    <div class="hrow"><h2 style="margin:6px 0">${esc(e.nombre)}</h2>${own ? '<span class="tag">Personal propio</span>' : accPill(st.g.s)}</div>
+    <div class="mut sm">${esc([e.contacto, e.telefono, e.correo].filter(Boolean).join(' · '))}</div>
+    <p class="sm">Personal autorizado para ingresar: <b>${st.aut}</b> de ${st.pers}${st.rev ? ` · <span class="pill pV">${st.rev} documento(s) por revisar</span>` : ''}</p>
+    ${rev ? `<div class="sec liga"><div class="sechd"><h2>Liga para subir documentos</h2></div>
+      ${e.liga_activa === 'No' ? '<p class="red">La liga está desactivada: nadie puede subir documentos con ella.</p>' : `<input class="lk" readonly value="${esc(link)}">`}
+      <div class="row wrap">${e.liga_activa !== 'No' ? `<button class="btn pri" data-ac="copy">Copiar liga</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/${tel ? '52' + tel.slice(-10) : ''}?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a><a class="btn" href="mailto:${esc(e.correo || '')}?subject=${encodeURIComponent('Documentación de acceso · PSFV Solem')}&body=${encodeURIComponent(msg)}">Enviar por correo</a>` : ''}
+        <button class="btn" data-ac="regen">Generar liga nueva</button><button class="btn" data-ac="toggle">${e.liga_activa === 'No' ? 'Activar liga' : 'Desactivar liga'}</button><button class="btn" data-ac="edit">Editar datos</button></div>
+      <p class="mut sm">Con la liga, ${esc(e.nombre)} ve solo su propia información y el estado de cada documento (aceptado, rechazado con motivo o en espera de revisión). "Generar liga nueva" anula la anterior.</p></div>` : ''}
+    ${own ? '' : `<div class="sec"><div class="sechd"><h2>Documentación de la empresa</h2>${accPill(st.g.s)}</div>${accReqRows(e, null, 'empresa')}</div>
+    <div class="sec"><div class="sechd"><h2>Documentación técnica y aseguramiento de calidad</h2></div>${accReqRows(e, null, 'tecnica')}</div>`}
+    ${['personal', 'visita', 'vehiculo', 'maquinaria'].map(t => { const its = items.filter(i => i.tipo === t); return `<div class="sec"><div class="sechd"><h2>${ACC_TIPOS[t]} <span class="mut sm">${its.length}</span></h2>${rev ? `<button class="btn sm" data-add="${t}">+ Agregar</button>` : ''}</div>
+      ${its.length ? its.map(i => accItemHtml(e, i)).join('') : '<p class="mut sm">Sin registros.</p>'}</div>`; }).join('')}
+    ${isCoord() ? '<div class="row"><button class="btn danger" data-ac="delemp">Eliminar empresa</button></div>' : ''}
+  </section>`;
+  $('#accBack').onclick = () => { S.accEmp = null; renderAccEmpresas(); };
+  bindAccRows(e);
+  $$('[data-add]').forEach(b => b.onclick = () => accItemForm(e, { tipo: b.dataset.add }));
+  $$('[data-ac]').forEach(b => b.onclick = async () => {
+    const a = b.dataset.ac;
+    if (a === 'copy') { try { await navigator.clipboard.writeText(link); toast('Liga copiada'); } catch (x) { const i = $('.lk'); i.select(); document.execCommand('copy'); toast('Liga copiada'); } }
+    if (a === 'regen') confirmBox('¿Generar una liga nueva? La liga anterior dejará de funcionar.', 'Generar', async () => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), clave: accClave(), liga_activa: 'Sí' }); toast('Liga nueva generada: compártela de nuevo'); });
+    if (a === 'toggle') { await save('AccEmpresas', { ...freshR('AccEmpresas', e), liga_activa: e.liga_activa === 'No' ? 'Sí' : 'No' }); }
+    if (a === 'edit') formModal('Editar empresa', [{ k: 'nombre', label: 'Nombre', v: e.nombre, req: true }, { k: 'contacto', label: 'Contacto', v: e.contacto }, { k: 'telefono', label: 'Teléfono', v: e.telefono }, { k: 'correo', label: 'Correo', v: e.correo }], async v => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), ...v }, { silent: true }); });
+    if (a === 'delemp') confirmBox(`¿Eliminar ${e.nombre} y toda su documentación de acceso? Su liga dejará de funcionar.`, 'Eliminar', async () => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), eliminado: 'TRUE', liga_activa: 'No' }); S.accEmp = null; render(); });
+  });
+}
+function accItemHtml(e, it) {
+  const docs = live('AccDocs'), st = accItemStatus(docs, e, it), g = st.docs, persona = it.tipo === 'personal' || it.tipo === 'visita';
+  const flags = [it.extranjero === 'Sí' && 'extranjero', it.conductor === 'Sí' && 'conductor', it.especifico === 'Sí' && 'trabajo específico (DC-3)'].filter(Boolean);
+  return `<details class="aitem" ${S.accOpen === it.id ? 'open' : ''} data-it="${esc(it.id)}"><summary><div><b>${esc(it.nombre)}</b><div class="mut sm">${esc(it.detalle || '')}${flags.length ? ' · ' + flags.join(', ') : ''}${it.tipo === 'personal' ? (it.induccion ? ` · inducción ${fmtD(it.induccion)}` : ' · <span class="red">sin inducción</span>') : ''}</div></div>
+    ${persona ? (st.autorizado ? '<span class="pill pB">Autorizado</span>' : '<span class="pill pM">No autorizado</span>') : accPill(g.s)}</summary>
+    <div class="abody">${accReqRows(e, it, it.tipo)}
+      ${!st.autorizado && persona ? `<p class="sm red">Falta para autorizar: ${st.motivos.map(esc).join(' · ')}</p>` : ''}
+      ${canRev() ? `<div class="row wrap">${it.tipo === 'personal' ? `<button class="btn sm" data-ind="${esc(it.id)}">${it.induccion ? 'Cambiar fecha de inducción' : 'Registrar inducción'}</button>` : ''}<button class="btn sm" data-ied="${esc(it.id)}">Editar datos</button><button class="btn sm danger" data-idel="${esc(it.id)}">Quitar</button></div>` : ''}
+    </div></details>`;
+}
+function accReqRows(e, it, grupo) {
+  const docs = live('AccDocs'), rev = canRev();
+  return accReqsFor(grupo, it).map(r => {
+    const key = it ? r.k : grupo + ':' + r.k, st = accDocState(docs, e.id, it ? it.id : '', key), d = st.d;
+    return `<div class="areq"><div class="t">${esc(r.n)}${r.opt ? ' <span class="mut sm">(opcional / si aplica)</span>' : ''}
+        ${d ? `<div class="mut sm">${esc(d.nombre_archivo)} · ${esc(d.subido_por)} · ${fmtDT(d.subido_en)}${d.vence ? ` · vence ${fmtD(d.vence)}` : ''}${d.revisor ? ` · revisó ${esc(d.revisor)}` : ''}</div>` : ''}
+        ${st.s === 'Rechazado' && d.motivo ? `<div class="sm red">Motivo: ${esc(d.motivo)}</div>` : ''}</div>
+      <div class="a">${r.opt && st.s === 'Falta' ? '<span class="pill pA">Opcional</span>' : accPill(st.s)}
+        ${d && rev ? `<button class="btn sm" data-dv="${esc(d.id)}">Ver</button>` : ''}
+        ${d && rev && d.estado !== 'Aprobado' ? `<button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button>` : ''}
+        ${d && rev && d.estado !== 'Rechazado' ? `<button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}
+        ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden accept="application/pdf,image/*" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
+  }).join('');
+}
+function bindAccRows(e) {
+  $$('details.aitem').forEach(d => d.ontoggle = () => { if (d.open) S.accOpen = d.dataset.it; });
+  $$('[data-dv]').forEach(b => b.onclick = () => accVer(b.dataset.dv));
+  $$('[data-dok]').forEach(b => b.onclick = () => accAceptar(b.dataset.dok));
+  $$('[data-dno]').forEach(b => b.onclick = () => accRechazar(b.dataset.dno));
+  $$('[data-up]').forEach(inp => inp.onchange = () => { if (inp.files[0]) accSubir(inp.dataset.ue, inp.dataset.ui, inp.dataset.up, inp.files[0]); });
+  $$('[data-ind]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.ind }); formModal('Inducción de planta', [{ k: 'f', label: 'Fecha en que asistió a la inducción (y se anotó en el listado de asistencia)', type: 'date', v: it.induccion || today(), req: true }], async v => { await save('AccItems', { ...it, induccion: v.f, induccion_por: S.me.nombre }, { silent: true }); toast('Inducción registrada'); }, 'Guardar'); });
+  $$('[data-ied]').forEach(b => b.onclick = () => accItemForm(e, freshR('AccItems', { id: b.dataset.ied })));
+  $$('[data-idel]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.idel }); confirmBox(`¿Quitar a "${it.nombre}" de ${e.nombre}?`, 'Quitar', async () => { await save('AccItems', { ...it, eliminado: 'TRUE' }); }); });
+}
+function accItemForm(e, it) {
+  const t = it.tipo, p = t === 'personal', v = t === 'visita';
+  const f = [{ k: 'nombre', label: p || v ? 'Nombre completo' : t === 'vehiculo' ? 'Marca, modelo y color' : 'Equipo / maquinaria', v: it.nombre, req: true },
+  { k: 'detalle', label: p ? 'Puesto' : v ? 'Motivo de la visita' : t === 'vehiculo' ? 'Placas' : 'Número de serie', v: it.detalle }];
+  if (p || v) f.push({ k: 'extranjero', label: '¿Es extranjero(a)?', type: 'select', opts: ['No', 'Sí'], v: it.extranjero || 'No' });
+  if (p) f.push({ k: 'conductor', label: '¿Conducirá un vehículo?', type: 'select', opts: ['No', 'Sí'], v: it.conductor || 'No' }, { k: 'especifico', label: '¿Realizará un trabajo específico que requiere DC-3?', type: 'select', opts: ['No', 'Sí'], v: it.especifico || 'No' });
+  formModal(it.id ? 'Editar' : 'Agregar ' + ACC_TIPO1[t].toLowerCase(), f, async val => {
+    const rec = it.id ? { ...freshR('AccItems', it), ...val } : { id: uid('AI'), empresa_id: e.id, tipo: t, extranjero: 'No', conductor: 'No', especifico: 'No', induccion: '', induccion_por: '', creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '', ...val };
+    if (p || v) rec.nombre = canonical('trabajador', rec.nombre);
+    await save('AccItems', rec, { silent: true }); S.accOpen = rec.id;
+  }, 'Guardar');
+}
+function fileToData(file) {
+  return new Promise(res => {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(file); return; }
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => { const s = Math.min(1, 2200 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); res(c.toDataURL('image/jpeg', 0.85)); };
+    img.onerror = () => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(file); };
+    img.src = u;
+  });
+}
+async function accSubir(empId, itemId, req, file) {
+  if (!navigator.onLine) return toast('Para subir documentos se necesita internet', true);
+  if (file.size > 20 * 1024 * 1024) return toast('El archivo pesa más de 20 MB', true);
+  toast('Subiendo ' + file.name + '…');
+  try {
+    const data = await fileToData(file);
+    const r = await api('POST', { action: 'accSubir', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, empresa_id: empId, item_id: itemId, req, nombre: file.name, data });
+    if (!r.ok) return toast(r.error === 'pin' ? 'Vuelve a entrar con tu PIN' : r.error, true);
+    await DB.put('AccDocs', r.rec); S.AccDocs.push(r.rec); toast('Documento subido: queda por revisar'); render();
+  } catch (e) { toast('No se pudo subir, intenta de nuevo', true); }
+}
+async function accVer(docId) {
+  if (!navigator.onLine) return toast('Para ver el archivo se necesita internet', true);
+  toast('Abriendo documento…');
+  const r = await api('POST', { action: 'accArchivo', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, id: docId }).catch(() => null);
+  if (!r || !r.ok) return toast((r && r.error) || 'No se pudo abrir el archivo', true);
+  const bin = atob(r.data), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([u8], { type: r.mime }));
+  const d = live('AccDocs').find(x => x.id === docId) || {};
+  const isPdf = /pdf/.test(r.mime), mobile = matchMedia('(pointer:coarse)').matches;
+  const old = $('#repov'); if (old) old.remove(); else { history.pushState({ rep: 1 }, ''); S.repPushed = true; }
+  const ov = document.createElement('div'); ov.id = 'repov'; ov.className = 'repov';
+  ov.innerHTML = `<div class="repbar"><a class="btn pri" href="${url}" download="${esc(r.nombre || 'documento')}">Descargar</a>
+    ${canRev() && d.estado !== 'Aprobado' ? '<button class="btn ok" id="vOk">Aceptar</button>' : ''}${canRev() && d.estado !== 'Rechazado' ? '<button class="btn danger" id="vNo">Rechazar</button>' : ''}
+    <button class="btn" id="repClose">Cerrar</button></div>
+    ${isPdf && mobile ? `<div class="vpdf"><p>${esc(r.nombre)}</p><a class="btn pri" href="${url}" target="_blank" rel="noopener">Abrir PDF</a></div>` : isPdf ? `<iframe src="${url}" title="Documento"></iframe>` : `<div class="vimg"><img src="${url}" alt=""></div>`}`;
+  document.body.appendChild(ov); document.body.classList.add('noscroll');
+  $('#repClose').onclick = () => { closeReport(); URL.revokeObjectURL(url); };
+  if ($('#vOk')) $('#vOk').onclick = () => { closeReport(); accAceptar(docId); };
+  if ($('#vNo')) $('#vNo').onclick = () => { closeReport(); accRechazar(docId); };
+}
+function finMes(n) { const d = new Date(); return ymd(new Date(d.getFullYear(), d.getMonth() + 1 + n, 0)); }
+function accAceptar(docId) {
+  const d = freshR('AccDocs', { id: docId });
+  const VIG = { 'Sin vencimiento': '', 'Fin de este mes': finMes(0), 'Fin del próximo mes': finMes(1), '6 meses': addDays(today(), 182), '1 año': addDays(today(), 365), 'Otra fecha (abajo)': null };
+  formModal('Aceptar documento', [
+    { k: 'vig', label: 'Vigencia', type: 'select', opts: Object.keys(VIG), v: /sua|op_|pago|imss/.test(d.req) ? 'Fin del próximo mes' : 'Sin vencimiento' },
+    { k: 'f', label: 'Otra fecha de vencimiento', type: 'date' }
+  ], async v => {
+    const vence = VIG[v.vig] === null ? v.f : VIG[v.vig];
+    await save('AccDocs', { ...d, estado: 'Aprobado', motivo: '', vence: vence || '', revisor: S.me.nombre, revisado_en: nowISO() }, { silent: true }); toast('Documento aceptado');
+  }, 'Aceptar');
+}
+function accRechazar(docId) {
+  const d = freshR('AccDocs', { id: docId });
+  formModal('Rechazar documento', [{ k: 'm', label: 'Motivo (lo verá la empresa en su liga)', type: 'textarea', req: true }], async v => {
+    await save('AccDocs', { ...d, estado: 'Rechazado', motivo: v.m, vence: '', revisor: S.me.nombre, revisado_en: nowISO() }, { silent: true }); toast('Documento rechazado');
+  }, 'Rechazar');
+}
+
+/* ---------- por revisar ---------- */
+function renderAccRevisar() {
+  const list = accPendientes().sort((a, b) => String(a.subido_en).localeCompare(String(b.subido_en)));
+  $('#main').innerHTML = `<section class="view wide">
+    <p class="mut sm">Documentos que subieron las empresas (o el personal desde la app) y esperan revisión. Al aceptar se registra la vigencia; al rechazar, la empresa ve el motivo en su liga.</p>
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Subido</th><th>Empresa</th><th>Persona / vehículo</th><th>Documento</th><th></th></tr></thead><tbody>
+      ${list.map(d => { const e = accEmp(d.empresa_id), it = d.item_id ? live('AccItems').find(i => i.id === d.item_id) : null; return `<tr><td class="nowrap">${fmtDT(d.subido_en)}</td><td>${esc(e.nombre)}</td><td>${it ? esc(it.nombre) + ` <span class="mut sm">${ACC_TIPO1[it.tipo]}</span>` : '<span class="mut">Empresa</span>'}</td><td>${esc(reqName(it, d.req))}</td>
+        <td class="nowrap">${canRev() ? `<button class="btn sm" data-dv="${esc(d.id)}">Ver</button> <button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button> <button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div>` : '<p class="empty">No hay documentos por revisar. ✔</p>'}
+  </section>`;
+  $$('[data-dv]').forEach(b => b.onclick = () => accVer(b.dataset.dv));
+  $$('[data-dok]').forEach(b => b.onclick = () => accAceptar(b.dataset.dok));
+  $$('[data-dno]').forEach(b => b.onclick = () => accRechazar(b.dataset.dno));
+}
+
+/* ---------- consulta de acceso (caseta / supervisores) ---------- */
+function renderAccConsulta() {
+  const ae = document.activeElement, keep = ae && ae.id === 'acQ', caret = keep ? ae.selectionStart : 0;
+  const q = norm(S.acQ || ''), docs = live('AccDocs');
+  const rows = live('AccItems').filter(i => { const e = accEmp(i.empresa_id); return e && (!q || norm(i.nombre + ' ' + i.detalle + ' ' + e.nombre).includes(q)); })
+    .map(i => { const e = accEmp(i.empresa_id); return { i, e, st: accItemStatus(docs, e, i) }; })
+    .sort((a, b) => a.e.nombre.localeCompare(b.e.nombre, 'es') || a.i.nombre.localeCompare(b.i.nombre, 'es'));
+  const aut = rows.filter(r => (r.i.tipo === 'personal' || r.i.tipo === 'visita') && r.st.autorizado).length;
+  $('#main').innerHTML = `<section class="view wide">
+    <div class="gsearch"><span class="gico">🔎</span><input id="acQ" type="search" autocomplete="off" placeholder="Nombre de la persona, placas o empresa…" value="${esc(S.acQ || '')}"></div>
+    <p class="mut sm">${rows.length} registro(s) · ${aut} persona(s) autorizada(s) para ingresar</p>
+    ${rows.length ? `<div class="tbl scroll"><table><thead><tr><th>Nombre</th><th>Tipo</th><th>Empresa</th><th>Acceso</th><th>Falta</th></tr></thead><tbody>
+      ${rows.map(({ i, e, st }) => { const pers = i.tipo === 'personal' || i.tipo === 'visita', ok = pers ? st.autorizado : st.docs.s === 'Completo'; return `<tr data-goemp="${esc(e.id)}" data-goit="${esc(i.id)}"><td><b>${esc(i.nombre)}</b><div class="mut sm">${esc(i.detalle || '')}</div></td><td>${ACC_TIPO1[i.tipo]}</td><td>${esc(e.nombre)}</td>
+        <td>${ok ? `<span class="pill pB">${pers ? 'AUTORIZADO' : 'DOCUMENTOS COMPLETOS'}</span>` : `<span class="pill pM">${pers ? 'NO AUTORIZADO' : 'INCOMPLETO'}</span>`}</td><td class="sm">${ok ? '' : esc((pers ? st.motivos : st.docs.falta).join(' · '))}</td></tr>`; }).join('')}
+    </tbody></table></div>` : `<p class="empty">${live('AccItems').length ? 'Sin coincidencias.' : 'Aún no hay personal registrado.'}</p>`}
+  </section>`;
+  const inp = $('#acQ');
+  inp.oninput = () => { S.acQ = inp.value; clearTimeout(S.acT); S.acT = setTimeout(renderAccConsulta, 150); };
+  if (keep) { inp.focus(); inp.setSelectionRange(caret, caret); }
+  $$('[data-goemp]').forEach(tr => tr.onclick = () => { S.accEmp = tr.dataset.goemp; S.accOpen = tr.dataset.goit; location.hash = '#acc/empresas'; render(); });
+}
+
 /* ---------------- usuarios (coordinador) ---------------- */
 function renderUsuarios() {
   const us = live('Usuarios').sort((a, b) => a.rol === b.rol ? a.nombre.localeCompare(b.nombre) : a.rol === 'coordinador' ? -1 : 1);
@@ -2043,7 +2268,7 @@ function renderUsuarios() {
     <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador es el único que cierra hallazgos y edita o elimina registros. El <b>Responsable de planta</b> consulta todo, ve reportes y firma de enterado cada documento.</p>
     <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option><option value="visitante">Visitante (solo consulta, no guarda nada)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
     <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${ROLES[u.rol] || 'Supervisor'}${u.rol === 'responsable' ? (u.firma ? ' · firma registrada' : ' · <span class="red">sin firma registrada</span>') : ''}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
-      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
+      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button>${u.rol === 'supervisor' || u.rol === 'responsable' ? `<button class="btn sm ${u.rev_docs === 'Sí' ? 'ok' : ''}" data-rev="${esc(u.id)}" title="Puede aceptar o rechazar documentos de acceso">${u.rev_docs === 'Sí' ? '✔ Revisa documentos' : 'Revisa documentos: No'}</button>` : ''}<button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
   </section>`;
   $('#uAdd').onclick = async () => {
     const n = $('#uNew').value.trim(), pin = $('#uPin').value.trim(); if (!n) return toast('Escribe el nombre', true);
@@ -2065,6 +2290,7 @@ function renderUsuarios() {
       await save('Usuarios', { ...u, activo: 'No', eliminado: 'TRUE' }, { silent: true }); render(); queueSync(200); toast(`${u.nombre} fue eliminado de la lista`);
     });
   });
+  $$('[data-rev]').forEach(b => b.onclick = async () => { const u = S.Usuarios.find(x => x.id === b.dataset.rev); await save('Usuarios', { ...u, rev_docs: u.rev_docs === 'Sí' ? 'No' : 'Sí' }); toast(u.rev_docs === 'Sí' ? `${u.nombre} ya no revisa documentos de acceso` : `${u.nombre} ahora puede revisar documentos de acceso`); });
   $$('[data-tog]').forEach(b => b.onclick = async () => { const u = S.Usuarios.find(x => x.id === b.dataset.tog); await save('Usuarios', { ...u, activo: u.activo === 'No' ? 'Sí' : 'No' }); });
   if ($('[data-pin]')) $('[data-pin]').onclick = () => formModal('Cambiar mi PIN', [{ k: 'p1', label: 'Nuevo PIN (4 a 8 dígitos)', type: 'password', req: true }, { k: 'p2', label: 'Repite el PIN', type: 'password', req: true }], async v => {
     if (v.p1 !== v.p2 || !/^\d{4,8}$/.test(v.p1)) { toast('El PIN no coincide o no tiene 4 a 8 dígitos', true); throw new Error('pin'); }

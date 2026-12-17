@@ -1,0 +1,104 @@
+/* Requisitos de acceso a la PSFV Solem 1 y Solem 2 (IT-GOMX-SOLEM-007, act. noviembre 2025)
+   Archivo compartido: lo usan la app, la página de la liga para contratistas y el servidor. */
+var ACC_REQS = {
+  empresa: [
+    { k: 'repse', n: 'REPSE (Registro de Prestadoras de Servicios Especializados u Obras Especializadas)' },
+    { k: 'sua_cuotas', n: 'SUA · Cédula de determinación de cuotas' },
+    { k: 'sua_obrero', n: 'SUA · Cédula de determinación de cuotas obrero-patronales, aportaciones y amortizaciones (INFONAVIT el mes que aplique)' },
+    { k: 'sua_resumen', n: 'SUA · Resumen de liquidación' },
+    { k: 'sua_pago', n: 'SUA · Comprobante de pago de cuotas obrero-patronales' },
+    { k: 'op_imss', n: 'Opinión positiva de cumplimiento de obligaciones · IMSS' },
+    { k: 'op_sat', n: 'Opinión positiva de cumplimiento de obligaciones · SAT' },
+    { k: 'op_infonavit', n: 'Opinión positiva de cumplimiento de obligaciones · INFONAVIT' },
+    { k: 'reg_patronal', n: 'Registro patronal actualizado' },
+    { k: 'prima', n: 'Determinación de prima de riesgo actualizada' },
+    { k: 'poliza_rc', n: 'Póliza de responsabilidad civil (de acuerdo con lo estipulado en contrato)' },
+    { k: 'ficha', n: 'Ficha de registro (Excel compartido)', opt: 1 }
+  ],
+  tecnica: [
+    { k: 'planning', n: 'Planning y/o cronograma de actividades' },
+    { k: 'procedimientos', n: 'Procedimientos de las actividades / pruebas a ejecutar' },
+    { k: 'formatos', n: 'Formatos de registros de ejecución de cada actividad' },
+    { k: 'calibracion', n: 'Certificados de calibración vigentes de equipos de medición y prueba (EMA o CENAM)', opt: 1 },
+    { k: 'certificaciones', n: 'Certificaciones de la empresa y personal (normatividad internacional y mexicana)', opt: 1 },
+    { k: 'otros', n: 'Otra información de apoyo', opt: 1 }
+  ],
+  personal: [
+    { k: 'imss', n: 'Alta IMSS y/o vigencia de derechos y SUA con su comprobante de pago más reciente', cond: 'nacional' },
+    { k: 'gmm_int', n: 'Póliza de seguro de gastos médicos internacional', cond: 'extranjero' },
+    { k: 'migratorio', n: 'Documentación del trámite para realizar actividades en México (SRE)', cond: 'extranjero' },
+    { k: 'id', n: 'Identificación oficial con fotografía (INE / pasaporte)' },
+    { k: 'medico', n: 'Certificado médico reciente: "apto para laborar", tipo de sangre, alergias y enfermedades crónicas' },
+    { k: 'epp', n: 'Comprobante de recepción de EPP y EPPE' },
+    { k: 'dc3', n: 'Constancia de habilidades laborales DC-3 (trabajo específico)', cond: 'especifico' },
+    { k: 'licencia', n: 'Licencia de conducir', cond: 'conductor' }
+  ],
+  visita: [
+    { k: 'id', n: 'Identificación oficial con fotografía (INE / pasaporte)' },
+    { k: 'imss', n: 'Alta del IMSS y/o SUA con su comprobante de pago más reciente', cond: 'nacional' },
+    { k: 'gmm_int', n: 'Póliza de seguro de gastos médicos internacional', cond: 'extranjero' }
+  ],
+  vehiculo: [
+    { k: 'tarjeta', n: 'Tarjeta de circulación' },
+    { k: 'poliza', n: 'Póliza de seguro' },
+    { k: 'mantto', n: 'Mantenimiento del vehículo (bitácora o documento que lo acredite)' },
+    { k: 'extintor', n: 'Extintor (foto con su etiqueta vigente)' }
+  ],
+  maquinaria: [
+    { k: 'titulo', n: 'Título de propiedad' },
+    { k: 'poliza_rc', n: 'Póliza de responsabilidad civil' },
+    { k: 'mantto', n: 'Mantenimiento de la maquinaria (bitácora o documento que lo acredite)' },
+    { k: 'dc3_op', n: 'DC-3 de manejo de maquinaria pesada del operador', opt: 1 }
+  ]
+};
+var ACC_TIPOS = { personal: 'Personal', visita: 'Visitas', vehiculo: 'Vehículos', maquinaria: 'Maquinaria' };
+var ACC_TIPO1 = { personal: 'Persona', visita: 'Visita', vehiculo: 'Vehículo', maquinaria: 'Maquinaria' };
+
+function accHoy() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+// Requisitos que aplican a un renglón (empresa: grupo 'empresa'/'tecnica'; si no, el tipo del elemento)
+function accReqsFor(grupo, it) {
+  return (ACC_REQS[grupo] || []).filter(function (r) {
+    if (!r.cond) return true;
+    var ext = it && it.extranjero === 'Sí';
+    if (r.cond === 'nacional') return !ext;
+    if (r.cond === 'extranjero') return ext;
+    if (r.cond === 'especifico') return it && it.especifico === 'Sí';
+    if (r.cond === 'conductor') return it && it.conductor === 'Sí';
+    return true;
+  });
+}
+// Estado de un requisito: el documento más reciente decide
+function accDocState(docs, empId, itemId, req) {
+  var list = docs.filter(function (d) { return d.eliminado !== 'TRUE' && d.empresa_id === empId && (d.item_id || '') === (itemId || '') && d.req === req; })
+    .sort(function (a, b) { return String(b.subido_en).localeCompare(String(a.subido_en)); });
+  var d = list[0];
+  if (!d) return { s: 'Falta' };
+  if (d.estado === 'Aprobado' && d.vence && d.vence < accHoy()) return { s: 'Vencido', d: d };
+  return { s: d.estado || 'Por revisar', d: d };
+}
+// Estado de un grupo de requisitos: {s, falta:[], revisar:n}
+function accGroupStatus(docs, empId, itemId, grupo, it) {
+  var reqs = accReqsFor(grupo, it), falta = [], revisar = 0, ok = 0, total = 0;
+  reqs.forEach(function (r) {
+    var st = accDocState(docs, empId, itemId, (itemId ? '' : grupo + ':') + r.k);
+    if (st.s === 'Por revisar') revisar++;
+    if (r.opt) return;
+    total++;
+    if (st.s === 'Aprobado') ok++;
+    else if (st.s !== 'Por revisar') falta.push(r.n + (st.s === 'Falta' ? '' : ' (' + st.s.toLowerCase() + ')'));
+  });
+  var s = falta.length ? 'Incompleto' : (ok < total ? 'En revisión' : 'Completo');
+  return { s: s, falta: falta, revisar: revisar, ok: ok, total: total };
+}
+// ¿Puede entrar? Personal: sus documentos + inducción + (contratistas) documentación de la empresa al corriente
+function accItemStatus(docs, emp, it) {
+  var g = accGroupStatus(docs, emp.id, it.id, it.tipo, it);
+  var motivos = g.falta.slice();
+  if (g.s === 'En revisión') motivos.push('Documentos en revisión');
+  if (it.tipo === 'personal' && !it.induccion) motivos.push('Falta la inducción de planta');
+  if (emp.tipo !== 'Propia' && it.tipo === 'personal') {
+    var e = accGroupStatus(docs, emp.id, '', 'empresa', null);
+    if (e.s !== 'Completo') motivos.push('La empresa tiene documentación pendiente');
+  }
+  return { autorizado: !motivos.length, motivos: motivos, docs: g };
+}
