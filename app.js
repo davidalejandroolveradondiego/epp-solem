@@ -158,6 +158,7 @@ async function sync() {
       S[t] = rows;
     }
     S.lastSync = nowISO(); await DB.put('meta', { k: 'lastSync', v: S.lastSync });
+    if (isCoord()) unifyNames().catch(() => { });
     // ficha abierta (sin formulario encima): se vuelve a pintar con los datos nuevos
     if (S.modalRef && !$('#modalWrap').classList.contains('hide') && !$('#mOk') && !$('#cOk')) { try { S.modalRef[0](S.modalRef[1]); } catch (e) { } }
     S.pending = (await DB.all('outbox')).length;
@@ -280,7 +281,7 @@ function blankForm() {
 const formDirty = () => F && (Object.keys(F.rate).length || F.trabajador || F.empresa);
 function saveDraft() { if (F && !F.id) ls.set('epp_draft', F); }
 
-const norm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const norm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s*&\s*/g, ' y ').replace(/\band\b/g, 'y').replace(/[.,]/g, '').replace(/\s+/g, ' ').trim();
 function canonical(field, v) { const t = String(v || '').replace(/\s+/g, ' ').trim(); const hit = suggestions(field).find(x => norm(x) === norm(t)); return hit || t; }
 function combo(inputSel, field, onPick) {
   const inp = $(inputSel), box = document.createElement('div'); box.className = 'sugg hide'; inp.after(box);
@@ -295,11 +296,36 @@ function combo(inputSel, field, onPick) {
   inp.addEventListener('blur', () => setTimeout(() => box.classList.add('hide'), 180));
   box.addEventListener('pointerdown', e => { const b = e.target.closest('[data-v]'); if (!b) return; e.preventDefault(); inp.value = b.dataset.v; inp.dispatchEvent(new Event('input', { bubbles: true })); box.classList.add('hide'); if (onPick) onPick(b.dataset.v); });
 }
-function suggestions(field) {
-  const seen = new Map();
-  if (field === 'disciplina') DISCIPLINAS.forEach(v => seen.set(norm(v), v));
-  live('Inspecciones').concat(live('Sitios'), live('Hallazgos'), live('Mitigaciones')).sort((a, b) => String(b.creado_en).localeCompare(a.creado_en)).forEach(r => { const v = String(r[field] || '').replace(/\s+/g, ' ').trim(); if (v && !seen.has(norm(v))) seen.set(norm(v), v); });
-  return [...seen.values()].sort((a, b) => a.localeCompare(b, 'es'));
+function preferredNames(field) {
+  const cnt = new Map(); // norm -> Map(spelling -> {n, last})
+  if (field === 'disciplina') DISCIPLINAS.forEach(v => cnt.set(norm(v), new Map([[v, { n: 0.5, last: '' }]])));
+  live('Inspecciones').concat(live('Sitios'), live('Hallazgos'), live('Mitigaciones')).forEach(r => {
+    const v = String(r[field] || '').replace(/\s+/g, ' ').trim(); if (!v) return;
+    const k = norm(v); if (!cnt.has(k)) cnt.set(k, new Map());
+    const m = cnt.get(k), e = m.get(v) || { n: 0, last: '' }; e.n++; if (String(r.creado_en) > e.last) e.last = String(r.creado_en); m.set(v, e);
+  });
+  const best = new Map();
+  cnt.forEach((m, k) => { const [v] = [...m.entries()].sort((a, b) => b[1].n - a[1].n || b[1].last.localeCompare(a[1].last))[0]; best.set(k, v); });
+  return best;
+}
+function suggestions(field) { return [...preferredNames(field).values()].sort((a, b) => a.localeCompare(b, 'es')); }
+// El coordinador unifica en el servidor las variantes ya guardadas ("Sevico y Solar" / "Sevico & Solar" → una sola)
+const UNIFY_FIELDS = ['empresa', 'trabajador', 'puesto', 'responsable', 'jefe_directo', 'disciplina', 'actividad', 'ubicacion'];
+async function unifyNames() {
+  if (!isCoord() || S.unifying) return 0;
+  S.unifying = true; let n = 0;
+  try {
+    const pref = Object.fromEntries(UNIFY_FIELDS.map(f => [f, preferredNames(f)]));
+    for (const t of ['Inspecciones', 'Sitios', 'Hallazgos', 'Mitigaciones']) {
+      for (const r of live(t)) {
+        const ch = {};
+        UNIFY_FIELDS.forEach(f => { const v = r[f]; if (!v) return; const b = pref[f].get(norm(v)); if (b && b !== v) ch[f] = b; });
+        if (Object.keys(ch).length) { await save(t, { ...r, ...ch }, { silent: true }); n++; }
+      }
+    }
+  } finally { S.unifying = false; }
+  if (n) queueSync(500);
+  return n;
 }
 
 function renderForm() {
