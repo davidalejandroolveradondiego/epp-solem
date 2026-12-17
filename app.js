@@ -237,7 +237,9 @@ function navItems(mod = S.mod) {
   return n;
 }
 // Hallazgos del módulo activo: EPP y sitios no se mezclan; Observación HSE los reúne todos
-const modH = (mod = S.mod) => mod === 'obs' ? live('Hallazgos') : live('Hallazgos').filter(h => origenH(h) === mod);
+// Las Observaciones HSE capturadas con el peligro "EPP" también aparecen en EPP (mismo registro: avances y cierre se ven igual en ambos)
+const obsEPP = h => origenH(h) === 'manual' && splitL(h.peligros).includes('EPP') && h.tipo_obs !== 'Observación positiva';
+const modH = (mod = S.mod) => mod === 'obs' ? live('Hallazgos') : live('Hallazgos').filter(h => origenH(h) === mod || (mod === 'epp' && obsEPP(h)));
 function render() {
   { const m = (location.hash || '').slice(1).split('/')[0]; S.mod = MODS[m] ? m : null; }
   status();
@@ -612,7 +614,7 @@ function renderHallazgos() {
     ${list.length ? `<div class="cards">${list.map(h => `<button class="hcard" data-h="${esc(h.id)}">
         ${h.foto ? `<img src="${esc(photoSrc(h.foto))}" alt="" loading="lazy">` : '<div class="noimg">Sin foto</div>'}
         <div class="hc"><div class="hrow"><b>${esc(h.equipo)}</b>${statusPill(h)}</div>
-        <div>${S.mod === 'obs' ? `<span class="tag ${origenH(h) === 'sitio' ? 'tS' : origenH(h) === 'manual' ? 'tM' : ''}">${ORIGEN_TXT[origenH(h)]}</span> ` : ''}${prioPill(h)}${h.tipo_obs === 'Observación positiva' ? '<span class="pill pB">Positiva</span>' : ''}</div>
+        <div>${S.mod === 'epp' && obsEPP(h) ? '<span class="tag tM">Observación HSE · EPP</span> ' : ''}${S.mod === 'obs' ? `<span class="tag ${origenH(h) === 'sitio' ? 'tS' : origenH(h) === 'manual' ? 'tM' : ''}">${ORIGEN_TXT[origenH(h)]}</span> ` : ''}${prioPill(h)}${h.tipo_obs === 'Observación positiva' ? '<span class="pill pB">Positiva</span>' : ''}</div>
 
         <div class="mut sm">${esc(h.folio)} · ${esc(h.trabajador)} · ${esc(h.planta)}</div>
         <div class="sm ${isVencido(h) ? 'red' : ''}">Compromiso: ${fmtD(h.fecha_compromiso)}${isVencido(h) ? ` (${daysBetween(h.fecha_compromiso, today())} día(s) de retraso)` : ''}</div>
@@ -801,7 +803,7 @@ function renderReportes() {
   const sups = [...new Set(live('Inspecciones').map(r => r.supervisor).filter(Boolean))].sort();
   const ins = live('Inspecciones').filter(r => r.fecha >= R.desde && r.fecha <= R.hasta && (!R.planta || r.planta === R.planta) && (!R.sup || r.supervisor === R.sup));
   const hsAll = live('Hallazgos').filter(h => h.fecha_deteccion >= R.desde && h.fecha_deteccion <= R.hasta && (!R.planta || h.planta === R.planta) && (!R.sup || h.supervisor === R.sup));
-  const hs = live('Hallazgos').filter(h => !isSitioH(h)).filter(h => h.fecha_deteccion >= R.desde && h.fecha_deteccion <= R.hasta && (!R.planta || h.planta === R.planta) && (!R.sup || h.supervisor === R.sup));
+  const hs = modH('epp').filter(h => h.fecha_deteccion >= R.desde && h.fecha_deteccion <= R.hasta && (!R.planta || h.planta === R.planta) && (!R.sup || h.supervisor === R.sup));
   const st = hallStats(hs);
   const tot = { B: 0, R: 0, M: 0, 'N/A': 0 }; ins.forEach(r => { const c = counts(r); for (const k in c) tot[k] += c[k]; });
   const cal = tot.B + tot.R + tot.M; const pct = cal ? Math.round(tot.B * 100 / cal) : 0;
