@@ -24,6 +24,7 @@ var ACC_REQS = {
     { k: 'otros', n: 'Otra información de apoyo', opt: 1 }
   ],
   personal: [
+    { k: 'foto', n: 'Fotografía reciente de la persona (de frente, rostro descubierto, tipo credencial)', foto: 1 },
     { k: 'imss', n: 'Alta IMSS y/o vigencia de derechos y SUA con su comprobante de pago más reciente', cond: 'nacional' },
     { k: 'gmm_int', n: 'Póliza de seguro de gastos médicos internacional', cond: 'extranjero' },
     { k: 'migratorio', n: 'Documentación del trámite para realizar actividades en México (SRE)', cond: 'extranjero' },
@@ -34,17 +35,20 @@ var ACC_REQS = {
     { k: 'licencia', n: 'Licencia de conducir', cond: 'conductor' }
   ],
   visita: [
+    { k: 'foto', n: 'Fotografía reciente de la persona (de frente, rostro descubierto, tipo credencial)', foto: 1 },
     { k: 'id', n: 'Identificación oficial con fotografía (INE / pasaporte)' },
     { k: 'imss', n: 'Alta del IMSS y/o SUA con su comprobante de pago más reciente', cond: 'nacional' },
     { k: 'gmm_int', n: 'Póliza de seguro de gastos médicos internacional', cond: 'extranjero' }
   ],
   vehiculo: [
+    { k: 'foto', n: 'Fotografía del vehículo donde se vean las placas', foto: 1 },
     { k: 'tarjeta', n: 'Tarjeta de circulación' },
     { k: 'poliza', n: 'Póliza de seguro' },
     { k: 'mantto', n: 'Mantenimiento del vehículo (bitácora o documento que lo acredite)' },
     { k: 'extintor', n: 'Extintor (foto con su etiqueta vigente)' }
   ],
   maquinaria: [
+    { k: 'foto', n: 'Fotografía del equipo / maquinaria', foto: 1 },
     { k: 'titulo', n: 'Título de propiedad' },
     { k: 'poliza_rc', n: 'Póliza de responsabilidad civil' },
     { k: 'mantto', n: 'Mantenimiento de la maquinaria (bitácora o documento que lo acredite)' },
@@ -101,4 +105,14 @@ function accItemStatus(docs, emp, it) {
     if (e.s !== 'Completo') motivos.push('La empresa tiene documentación pendiente');
   }
   return { autorizado: !motivos.length, motivos: motivos, docs: g };
+}
+
+// Contenido del QR de acceso: identifica a la persona / vehículo y su clave; el lector calcula el estado con los datos del teléfono
+function accQrText(it) { return 'SOLEMACC|' + it.id + '|' + it.qr; }
+function accQrParse(t) { var p = String(t || '').trim().split('|'); return p.length === 3 && p[0] === 'SOLEMACC' ? { id: p[1], qr: p[2] } : null; }
+// Liga a la página para ver / descargar / imprimir el QR (los datos van después del #: no se envían a ningún servidor)
+function accQrLink(base, it, empresa) {
+  var o = { t: accQrText(it), n: it.nombre, d: it.detalle || '', e: empresa, k: ACC_TIPO1[it.tipo] || '' };
+  var b = btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return base + 'qr.html#' + b;
 }

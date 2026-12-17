@@ -5,10 +5,10 @@ self.EPPSync = (() => {
   function db() {
     if (dbp) return dbp;
     dbp = new Promise((res, rej) => {
-      const r = indexedDB.open('epp-solem', 4);
+      const r = indexedDB.open('epp-solem', 5);
       r.onupgradeneeded = () => {
         const d = r.result, mk = (n, k) => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: k }); };
-        TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k');
+        TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k'); mk('AccFotos', 'id');
       };
       r.onsuccess = () => { const d = r.result; d.onversionchange = () => { d.close(); dbp = null; }; res(d); };
       r.onerror = () => { dbp = null; rej(r.error); };

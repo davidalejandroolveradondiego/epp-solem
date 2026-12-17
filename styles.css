@@ -309,3 +309,26 @@ body.noscroll{overflow:hidden}
 #main tr[data-goemp]{cursor:pointer}
 .areq input[type=file],label.btn input[type=file]{display:none!important}
 .areq label.btn{cursor:pointer;margin:0}
+
+/* ---- lector QR y fotografías de acceso ---- */
+.aitem summary .athumb{width:44px;height:44px;border-radius:8px;object-fit:cover;flex:none;margin-right:10px}
+.aitem summary .anm{flex:1;min-width:0}
+.qrimg{display:block;width:100%;max-width:380px;margin:0 auto 8px;border:1px solid var(--line,#d9dde2);border-radius:10px}
+.lector .lcam{position:relative;background:#111;border-radius:14px;overflow:hidden;aspect-ratio:3/4;max-height:62vh;margin:0 auto 12px;max-width:520px;display:flex;align-items:center;justify-content:center}
+.lector .lcam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
+.lector .lcam.on video{display:block}
+.lector .lframe{position:absolute;width:62%;aspect-ratio:1;border:3px solid rgba(255,255,255,.85);border-radius:16px;box-shadow:0 0 0 2000px rgba(0,0,0,.25);display:none}
+.lector .lcam.on .lframe{display:block}
+.lector #lmsg{position:absolute;bottom:10px;left:10px;right:10px;color:#fff;text-align:center;margin:0;font-size:15px;text-shadow:0 1px 3px #000}
+.lector .lacts{justify-content:center}
+.lector .lacts .btn{min-height:48px;font-size:16px}
+.lres{position:fixed;inset:0;z-index:60;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:18px 12px;background:rgba(0,0,0,.55)}
+.lres .lcard{background:#fff;border-radius:16px;max-width:440px;width:100%;padding:18px;text-align:center;border-top:14px solid #c62828}
+.lres.ok .lcard{border-top-color:#2e7d32}
+.lres .lphoto img,.lres .nofoto{width:min(260px,70vw);aspect-ratio:3/4;object-fit:cover;border-radius:12px;border:1px solid #ddd}
+.lres .nofoto{display:inline-flex;align-items:center;justify-content:center;background:#eceff3;color:#667}
+.lres h2{margin:10px 0 2px;font-size:22px}
+.lres p{margin:4px 0}
+.lres .lst{margin:14px 0 8px;padding:16px 8px;border-radius:12px;font:800 30px/1.1 system-ui,sans-serif;letter-spacing:.5px;color:#fff;background:#c62828}
+.lres.ok .lst{background:#2e7d32}
+.lres .lmot{text-align:left;color:#c62828;font-weight:600;margin:6px 0 10px;padding-left:20px}

@@ -51,10 +51,10 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('epp-solem', 4);
+      const r = indexedDB.open('epp-solem', 5);
       r.onupgradeneeded = () => {
         const d = r.result, mk = (n, k) => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: k }); };
-        TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k');
+        TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k'); mk('AccFotos', 'id');
       };
       r.onblocked = () => { const m = document.getElementById('main'); if (m) m.innerHTML = '<section class="view"><p class="empty">Actualizando la app… si tarda, ciérrala por completo y vuelve a abrirla.</p></section>'; };
       r.onsuccess = () => { this.db = r.result; this.db.onversionchange = () => { this.db.close(); location.reload(); }; res(); };
@@ -76,13 +76,14 @@ const DB = {
 };
 
 /* ---------------- estado ---------------- */
-const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], AccEmpresas: [], AccItems: [], AccDocs: [], photos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
+const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], AccEmpresas: [], AccItems: [], AccDocs: [], photos: {}, fotos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
 const live = t => S[t].filter(r => r.eliminado !== 'TRUE');
 const isCoord = () => S.me && S.me.rol === 'coordinador';
 
 async function loadLocal() {
   for (const t of TABLES) S[t] = await DB.all(t);
   const ph = await DB.all('photos'); S.photos = Object.fromEntries(ph.map(p => [p.id, p.data]));
+  S.fotos = Object.fromEntries((await DB.all('AccFotos')).filter(f => f.eliminado !== 'TRUE').map(f => [f.id, f.foto]));
   S.pending = (await DB.all('outbox')).length;
   const m = await DB.get('meta', 'lastSync'); S.lastSync = m ? m.v : null;
 }
@@ -90,6 +91,7 @@ async function loadLocal() {
 const freshR = (t, r) => S[t].find(x => x.id === r.id) || r;
 async function save(t, rec, { silent } = {}) {
   if (isVis()) { bloqueoVisita(); throw new Error('visitante'); }
+  if (isLector()) { toast('El usuario Lector QR solo consulta; no puede modificar nada', true); throw new Error('lector'); }
   const prev = S[t].find(r => r.id === rec.id), k = t + ':' + rec.id;
   const ob = await DB.get('outbox', k);
   let f = null; // null = registro completo (nuevo)
@@ -145,7 +147,8 @@ async function sync() {
     if (pr.rejected.length) toast('No se guardaron ' + pr.rejected.length + ' cambio(s): ' + pr.rejected[0].why, true);
     if (pr.pushed) await loadLocal();
     // 2) traer todo
-    const data = S.me && S.pin ? await api('POST', { action: 'pull', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin }) : await api('GET');
+    const fd = await DB.get('meta', 'fotosDesde');
+    const data = S.me && S.pin ? await api('POST', { action: 'pull', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, fotosDesde: fd ? fd.v : '' }) : await api('GET');
     if (!data || !data.ok) throw new Error(data && data.error || 'Error al descargar');
     const pend = new Set((await DB.all('outbox')).map(o => o.k));
     for (const t of TABLES) {
@@ -157,6 +160,11 @@ async function sync() {
       await DB.replaceAll(t, rows);
       S[t] = rows;
     }
+    // Fotografías para el lector QR: solo llegan las nuevas o cambiadas y se guardan en el teléfono (funcionan sin internet)
+    if (data.acceso && Array.isArray(data.AccFotos)) {
+      for (const f of data.AccFotos) { await DB.put('AccFotos', f); if (f.eliminado === 'TRUE') delete S.fotos[f.id]; else S.fotos[f.id] = f.foto; }
+      await DB.put('meta', { k: 'fotosDesde', v: new Date(new Date(data.serverTime).getTime() - 5 * 60000).toISOString() });
+    } else if (!data.acceso) { await DB.replaceAll('AccFotos', []); await DB.del('meta', 'fotosDesde'); S.fotos = {}; }
     S.lastSync = nowISO(); await DB.put('meta', { k: 'lastSync', v: S.lastSync });
     if (isCoord()) unifyNames().catch(() => { });
     // ficha abierta (sin formulario encima): se vuelve a pintar con los datos nuevos
@@ -190,7 +198,7 @@ function status() {
   else if (S.syncErr) txt = S.syncErr;
   else if (!on) txt = 'Sin conexión · ' + (p ? p + ' cambio(s) se enviarán al tener señal' : 'todo guardado en el teléfono');
   else txt = 'Sincronizado' + (S.lastSync ? ' ' + fmtD(S.lastSync.slice(0, 10)) + ' ' + hm(new Date(S.lastSync)) : '') + (p ? ' · ' + p + ' pendiente(s)' : '');
-  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${S.mod === 'epp' ? live('Inspecciones').length + ' inspecciones de EPP' : S.mod === 'sitio' ? live('Sitios').length + ' inspecciones de sitio' : S.mod === 'obs' ? live('Hallazgos').length + ' observaciones HSE' : S.mod === 'mrc' ? live('Mitigaciones').length + ' mitigaciones' : S.mod === 'acc' ? live('AccEmpresas').length + ' empresas · ' + live('AccItems').filter(i => i.tipo === 'personal').length + ' personas registradas' : live('Inspecciones').length + ' EPP · ' + live('Sitios').length + ' sitios · ' + live('Hallazgos').length + ' observaciones · ' + live('Mitigaciones').length + ' mitigaciones'} <button class="lnk" id="btnSync">Sincronizar</button>`;
+  el.innerHTML = `<span class="dot ${on ? (S.syncErr ? 'warn' : 'ok') : 'off'}"></span>${esc(txt)} · ${S.mod === 'epp' ? live('Inspecciones').length + ' inspecciones de EPP' : S.mod === 'sitio' ? live('Sitios').length + ' inspecciones de sitio' : S.mod === 'obs' ? live('Hallazgos').length + ' observaciones HSE' : S.mod === 'mrc' ? live('Mitigaciones').length + ' mitigaciones' : S.mod === 'lector' ? live('AccItems').length + ' personas / vehículos en este teléfono' : S.mod === 'acc' ? live('AccEmpresas').length + ' empresas · ' + live('AccItems').filter(i => i.tipo === 'personal').length + ' personas registradas' : live('Inspecciones').length + ' EPP · ' + live('Sitios').length + ' sitios · ' + live('Hallazgos').length + ' observaciones · ' + live('Mitigaciones').length + ' mitigaciones'} <button class="lnk" id="btnSync">Sincronizar</button>`;
   $('#btnSync').onclick = () => sync();
 }
 
@@ -202,7 +210,7 @@ function renderLogin() {
   $('#main').innerHTML = `<section class="view login">
     <h2>¿Quién realiza la inspección?</h2>${S.loginMsg ? `<p class="err">${esc(S.loginMsg)}</p>` : ''}
     ${users.length ? `<p class="mut">Elige tu nombre. Esta app funciona sin señal; tus registros se suben solos cuando haya internet.</p>
-    <div class="ulist">${users.map(u => `<button class="ubtn" data-id="${esc(u.id)}"><b>${esc(u.nombre)}</b><span>${u.rol === 'coordinador' ? 'Coordinador' : 'Supervisor'}</span></button>`).join('')}</div>
+    <div class="ulist">${users.map(u => `<button class="ubtn" data-id="${esc(u.id)}"><b>${esc(u.nombre)}</b><span>${ROLES[u.rol] || 'Supervisor'}</span></button>`).join('')}</div>
     <div id="pinBox" class="hide"><label class="f" id="pinLbl">PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><div class="row"><button class="btn pri" id="pinOk">Entrar</button><button class="btn" id="pinCancel">Cancelar</button></div><p id="pinErr" class="err"></p></div>`
       : `<p class="mut">Para el primer uso conéctate a internet: la app descargará la lista de supervisores.</p><button class="btn pri" id="retry">Reintentar</button>`}
   </section>`;
@@ -225,9 +233,11 @@ function login(u, pin) { S.loginMsg = ''; S.me = u; S.pin = pin; ls.set('epp_me'
 function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
 
 /* ---------------- router / shell ---------------- */
-const MODS = { acc: '🪪 Documentación de acceso', epp: '🦺 Inspección de EPP', sitio: '🏗️ Inspección de sitio de trabajo', obs: '👁️ Observación HSE', mrc: '⛔ Mitigación de riesgos críticos', firmas: '✍️ Firmas del Responsable de planta' };
+const MODS = { lector: '📷 Lector QR de acceso', acc: '🪪 Documentación de acceso', epp: '🦺 Inspección de EPP', sitio: '🏗️ Inspección de sitio de trabajo', obs: '👁️ Observación HSE', mrc: '⛔ Mitigación de riesgos críticos', firmas: '✍️ Firmas del Responsable de planta' };
 function navItems(mod = S.mod) {
   if (!MODS[mod]) return [];
+  if (mod === 'lector') return isVis() ? [] : [['escanear', 'Escanear QR'], ['consulta', 'Consulta']];
+  if (isLector()) return [];   // el Lector QR (caseta) solo escanea y consulta
   if (mod === 'firmas') return isRP() ? [['pendientes', 'Pendientes de firma'], ['firmados', 'Firmados'], ['mifirma', 'Mi firma']] : [];
   if (mod === 'acc') { if (isVis()) return []; const a = [['empresas', 'Empresas'], ['revisar', `Por revisar`], ['consulta', 'Consulta de acceso']]; if (isCoord()) a.push(['usuarios', 'Usuarios']); return a; }
   const n = mod === 'obs' ? [['nuevaobs', 'Nueva observación'], ['hallazgos', 'Observaciones']]
@@ -246,19 +256,21 @@ function render() {
   { const m = (location.hash || '').slice(1).split('/')[0]; S.mod = MODS[m] ? m : null; }
   status();
   if (!S.me) return renderLogin();
+  if (isLector() && !/^#lector\//.test(location.hash)) { history.replaceState(null, '', '#lector/escanear'); }
+  if (S.lectorStream && !/^#lector\/escanear/.test(location.hash)) lectorStop();
   const [m, v] = (location.hash || '#inicio').slice(1).split('/');
   S.mod = MODS[m] ? m : null;
   S.view = S.mod && navItems().length ? (navItems().some(n => n[0] === v) ? v : navItems()[0][0]) : 'inicio';
   if (!navItems().length) S.mod = null;
   document.body.dataset.mod = S.mod || 'inicio';
   const hst = S.mod ? hallStats(modH()) : null, open = hst ? hst.vencidos + hst.pend : 0;
-  $('#modbar').innerHTML = S.mod ? `<a href="#inicio" class="home">‹ Inicio</a><span class="modname">${MODS[S.mod]}</span>` : '';
+  $('#modbar').innerHTML = S.mod ? `${isLector() ? '' : '<a href="#inicio" class="home">‹ Inicio</a>'}<span class="modname">${MODS[S.mod]}</span>` : '';
   const nav = $('#nav'); nav.innerHTML = navItems().map(([k, t]) => `<a href="#${S.mod}/${k}" class="${S.view === k ? 'on' : ''}">${t}${k === 'hallazgos' && open ? `<span class="ct">${open}</span>` : ''}${k === 'revisar' && accPendientes().length ? `<span class="ct">${accPendientes().length}</span>` : ''}</a>`).join('');
   nav.scrollLeft = 0; const on = nav.querySelector('.on'); if (on && on.offsetLeft + on.offsetWidth > nav.clientWidth) nav.scrollLeft = on.offsetLeft - 20;
   $('#who').innerHTML = `${esc(S.me.nombre)} · ${ROLES[S.me.rol] || 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
   $('#logout').onclick = logout;
   document.body.dataset.view = S.view;
-  const fn = ({ empresas: renderAccEmpresas, revisar: renderAccRevisar, consulta: renderAccConsulta, inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
+  const fn = ({ escanear: renderLector, empresas: renderAccEmpresas, revisar: renderAccRevisar, consulta: renderAccConsulta, inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
   try { fn(); }
   catch (e) {
     console.error(e);
@@ -755,7 +767,7 @@ function formModal(title, fields, onOk, okLabel = 'Guardar', caption = null) {
       v[f.k] = f.type === 'foto' ? fotos[f.k] || '' : f.type === 'check' ? ($('#m_' + f.k).checked ? 'Sí' : '') : $('#m_' + f.k).value.trim();
       if (f.req && !v[f.k]) { $('#mErr').textContent = 'Falta: ' + f.label; return; }
     }
-    await onOk(v); closeModal(); render(); queueSync(300);
+    if (await onOk(v) === false) return; closeModal(); render(); queueSync(300);
   };
 }
 function hAvance(h) {
@@ -1402,11 +1414,12 @@ function renderReportesSitio() {
    ===================================================================== */
 const isRP = () => S.me && S.me.rol === 'responsable';
 const isVis = () => S.me && S.me.rol === 'visitante';
+const isLector = () => S.me && S.me.rol === 'lector';
 const canView = () => isCoord() || isRP() || isVis();      // consultar informes y reportes
 const canGPS = () => isCoord() || isRP();                  // la ubicación GPS no se muestra a visitantes
 const soloLectura = () => isRP() || isVis();
 function bloqueoVisita() { if (!isVis()) return false; toast('Usuario visitante: puedes recorrer la app, pero no se guarda nada.', true); return true; }
-const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor', responsable: 'Responsable de planta', visitante: 'Visitante (solo consulta)' };
+const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor', responsable: 'Responsable de planta', visitante: 'Visitante (solo consulta)', lector: 'Lector QR (caseta)' };
 const RP_CARGO = 'Responsable de Operación y Mantenimiento · PSFV Solem 1 y Solem 2';
 const rpNombre = () => (live('Usuarios').find(u => u.rol === 'responsable' && u.activo !== 'No') || {}).nombre || 'Ing. Leonardo Guzmán';
 const fmtDT = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : `${fmtD(ymd(d))} ${hm(d)}`; };
@@ -1500,6 +1513,7 @@ function renderInicio() {
       ${card('#sitio/captura', '🏗️', 'Inspección de sitio de trabajo', 'Permiso de trabajo, condiciones y actos inseguros, LOTO, comunicación…', `${live('Sitios').filter(r => r.fecha === hoy).length} hoy · ${st('sitio')}`, draft('epp_draft_sitio'))}
       ${card('#obs/nuevaobs', '👁️', 'Observación HSE', 'Riesgos no significativos · incluye todos los hallazgos de EPP y sitios', `${st('obs').replace('hallazgos abiertos', 'abiertas')}`, draft('epp_draft_obs'))}
       ${isVis() ? '' : (() => { const emps = live('AccEmpresas'), docs = live('AccDocs'); let aut = 0, tot = 0; live('AccItems').forEach(i => { const e = emps.find(x => x.id === i.empresa_id); if (!e || i.tipo !== 'personal') return; tot++; if (accItemStatus(docs, e, i).autorizado) aut++; }); const rv = accPendientes().length; return card('#acc/' + (canRev() ? 'empresas' : 'consulta'), '🪪', 'Documentación de acceso', 'Cumplimiento de documentos del personal, empresas, vehículos y maquinaria · ligas para contratistas', `${emps.length} empresa(s) · personal autorizado: <b>${aut}</b> de ${tot}${rv && canRev() ? ` · <em>${rv} por revisar</em>` : ''}`, false); })()}
+      ${isVis() ? '' : card('#lector/escanear', '📷', 'Lector QR de acceso', 'Escanea el QR de una persona o vehículo: muestra su foto y si está autorizado · funciona sin internet', `${live('AccItems').filter(i => accEmp(i.empresa_id)).length} registrados en este teléfono`, false)}
       ${card('#mrc/nuevamrc', '⛔', 'Mitigación de riesgos críticos', 'Riesgos significativos · control inmediato y reanudación verificada', `<b>${mrcOpen}</b> abierta(s)`, draft('epp_draft_mrc'))}
     </div>
     ${isCoord() && pend ? `<p class="mut sm" style="margin-top:14px">${pend} documento(s) pendientes de firma del Responsable de planta.</p>` : ''}
@@ -2040,7 +2054,7 @@ function renderReportesObs() {
 /* =====================================================================
    DOCUMENTACIÓN DE ACCESO (IT-GOMX-SOLEM-007)
    ===================================================================== */
-const canRev = () => isCoord() || (S.me && S.me.rev_docs === 'Sí' && S.me.rol !== 'visitante');
+const canRev = () => isCoord() || (S.me && S.me.rev_docs === 'Sí' && S.me.rol !== 'visitante' && S.me.rol !== 'lector');
 const accEmp = id => live('AccEmpresas').find(e => e.id === id);
 const accLink = e => CFG.API + '?k=' + encodeURIComponent(e.clave);
 const ACC_PILL = { Aprobado: ['Aceptado', 'pB'], Rechazado: ['Rechazado', 'pM'], 'Por revisar': ['Por revisar', 'pV'], Falta: ['Falta', 'pA'], Vencido: ['Vencido', 'pC'], Completo: ['Completo', 'pB'], Incompleto: ['Incompleto', 'pM'], 'En revisión': ['En revisión', 'pV'] };
@@ -2121,10 +2135,11 @@ function renderAccEmpresa(e) {
 function accItemHtml(e, it) {
   const docs = live('AccDocs'), st = accItemStatus(docs, e, it), g = st.docs, persona = it.tipo === 'personal' || it.tipo === 'visita';
   const flags = [it.extranjero === 'Sí' && 'extranjero', it.conductor === 'Sí' && 'conductor', it.especifico === 'Sí' && 'trabajo específico (DC-3)'].filter(Boolean);
-  return `<details class="aitem" ${S.accOpen === it.id ? 'open' : ''} data-it="${esc(it.id)}"><summary><div><b>${esc(it.nombre)}</b><div class="mut sm">${esc(it.detalle || '')}${flags.length ? ' · ' + flags.join(', ') : ''}${it.tipo === 'personal' ? (it.induccion ? ` · inducción ${fmtD(it.induccion)}` : ' · <span class="red">sin inducción</span>') : ''}</div></div>
+  return `<details class="aitem" ${S.accOpen === it.id ? 'open' : ''} data-it="${esc(it.id)}"><summary>${S.fotos[it.id] ? `<img class="athumb" src="${S.fotos[it.id]}" alt="">` : ''}<div class="anm"><b>${esc(it.nombre)}</b><div class="mut sm">${esc(it.detalle || '')}${flags.length ? ' · ' + flags.join(', ') : ''}${it.tipo === 'personal' ? (it.induccion ? ` · inducción ${fmtD(it.induccion)}` : ' · <span class="red">sin inducción</span>') : ''}</div></div>
     ${persona ? (st.autorizado ? '<span class="pill pB">Autorizado</span>' : '<span class="pill pM">No autorizado</span>') : accPill(g.s)}</summary>
     <div class="abody">${accReqRows(e, it, it.tipo)}
       ${!st.autorizado && persona ? `<p class="sm red">Falta para autorizar: ${st.motivos.map(esc).join(' · ')}</p>` : ''}
+      ${g.s === 'Completo' ? `<div class="row wrap"><button class="btn sm pri" data-qr="${esc(it.id)}">QR de acceso</button><span class="mut sm">Documentación completa: descarga el QR para el lector de caseta.</span></div>` : ''}
       ${canRev() ? `<div class="row wrap">${it.tipo === 'personal' ? `<button class="btn sm" data-ind="${esc(it.id)}">${it.induccion ? 'Cambiar fecha de inducción' : 'Registrar inducción'}</button>` : ''}<button class="btn sm" data-ied="${esc(it.id)}">Editar datos</button><button class="btn sm danger" data-idel="${esc(it.id)}">Quitar</button></div>` : ''}
     </div></details>`;
 }
@@ -2133,13 +2148,13 @@ function accReqRows(e, it, grupo) {
   return accReqsFor(grupo, it).map(r => {
     const key = it ? r.k : grupo + ':' + r.k, st = accDocState(docs, e.id, it ? it.id : '', key), d = st.d;
     return `<div class="areq"><div class="t">${esc(r.n)}${r.opt ? ' <span class="mut sm">(opcional / si aplica)</span>' : ''}
-        ${d ? `<div class="mut sm">${esc(d.nombre_archivo)} · ${esc(d.subido_por)} · ${fmtDT(d.subido_en)}${d.vence ? ` · vence ${fmtD(d.vence)}` : ''}${d.revisor ? ` · revisó ${esc(d.revisor)}` : ''}</div>` : ''}
+        ${d ? `<div class="mut sm">${esc(d.nombre_archivo)} · ${esc(d.subido_por)} · ${fmtDT(d.subido_en)}${d.vence_dec ? ` · vigencia indicada: <b>${vigTxt(d.vence_dec)}</b>` : ''}${d.vence ? ` · aceptado hasta ${fmtD(d.vence)}` : ''}${d.revisor ? ` · revisó ${esc(d.revisor)}` : ''}</div>` : ''}
         ${st.s === 'Rechazado' && d.motivo ? `<div class="sm red">Motivo: ${esc(d.motivo)}</div>` : ''}</div>
       <div class="a">${r.opt && st.s === 'Falta' ? '<span class="pill pA">Opcional</span>' : accPill(st.s)}
         ${d && rev ? `<button class="btn sm" data-dv="${esc(d.id)}">Ver</button>` : ''}
         ${d && rev && d.estado !== 'Aprobado' ? `<button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button>` : ''}
         ${d && rev && d.estado !== 'Rechazado' ? `<button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}
-        ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden accept="application/pdf,image/*" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
+        ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden accept="${r.foto ? 'image/*' : 'application/pdf,image/*'}" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
   }).join('');
 }
 function bindAccRows(e) {
@@ -2147,6 +2162,7 @@ function bindAccRows(e) {
   $$('[data-dv]').forEach(b => b.onclick = () => accVer(b.dataset.dv));
   $$('[data-dok]').forEach(b => b.onclick = () => accAceptar(b.dataset.dok));
   $$('[data-dno]').forEach(b => b.onclick = () => accRechazar(b.dataset.dno));
+  $$('[data-qr]').forEach(b => b.onclick = () => accQrModal(b.dataset.qr));
   $$('[data-up]').forEach(inp => inp.onchange = () => { if (inp.files[0]) accSubir(inp.dataset.ue, inp.dataset.ui, inp.dataset.up, inp.files[0]); });
   $$('[data-ind]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.ind }); formModal('Inducción de planta', [{ k: 'f', label: 'Fecha en que asistió a la inducción (y se anotó en el listado de asistencia)', type: 'date', v: it.induccion || today(), req: true }], async v => { await save('AccItems', { ...it, induccion: v.f, induccion_por: S.me.nombre }, { silent: true }); toast('Inducción registrada'); }, 'Guardar'); });
   $$('[data-ied]').forEach(b => b.onclick = () => accItemForm(e, freshR('AccItems', { id: b.dataset.ied })));
@@ -2159,7 +2175,7 @@ function accItemForm(e, it) {
   if (p || v) f.push({ k: 'extranjero', label: '¿Es extranjero(a)?', type: 'select', opts: ['No', 'Sí'], v: it.extranjero || 'No' });
   if (p) f.push({ k: 'conductor', label: '¿Conducirá un vehículo?', type: 'select', opts: ['No', 'Sí'], v: it.conductor || 'No' }, { k: 'especifico', label: '¿Realizará un trabajo específico que requiere DC-3?', type: 'select', opts: ['No', 'Sí'], v: it.especifico || 'No' });
   formModal(it.id ? 'Editar' : 'Agregar ' + ACC_TIPO1[t].toLowerCase(), f, async val => {
-    const rec = it.id ? { ...freshR('AccItems', it), ...val } : { id: uid('AI'), empresa_id: e.id, tipo: t, extranjero: 'No', conductor: 'No', especifico: 'No', induccion: '', induccion_por: '', creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '', ...val };
+    const rec = it.id ? { ...freshR('AccItems', it), ...val } : { id: uid('AI'), empresa_id: e.id, tipo: t, extranjero: 'No', conductor: 'No', especifico: 'No', induccion: '', induccion_por: '', creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '', qr: accClave().slice(0, 20), ...val };
     if (p || v) rec.nombre = canonical('trabajador', rec.nombre);
     await save('AccItems', rec, { silent: true }); S.accOpen = rec.id;
   }, 'Guardar');
@@ -2173,13 +2189,42 @@ function fileToData(file) {
     img.src = u;
   });
 }
+const vigTxt = v => v === 'Sin vencimiento' ? 'sin vencimiento' : fmtD(v);
+// Miniatura para el lector QR (cabe en una celda de la hoja y viaja a todos los teléfonos)
+function fotoThumb(file) {
+  return new Promise((res, rej) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => { let q = 0.72, out = ''; const s = Math.min(1, 360 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); do { out = c.toDataURL('image/jpeg', q); q -= 0.12; } while (out.length > 46000 && q > 0.2); res(out); };
+    img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); };
+    img.src = u;
+  });
+}
+function accPedirVigencia(nombre) {
+  return new Promise(res => {
+    formModal('Vigencia del documento', [
+      { k: 'f', label: `¿Hasta qué fecha es vigente "${esc(nombre)}"? (fecha de vencimiento que aparece en el documento)`, type: 'date' },
+      { k: 'sv', label: 'Este documento no tiene fecha de vencimiento', type: 'check' }
+    ], v => {
+      if (v.sv) { res('Sin vencimiento'); return; }
+      if (!v.f) { $('#mErr').textContent = 'Indica la fecha de vencimiento o marca que no tiene vencimiento'; return false; }
+      if (v.f < today()) { $('#mErr').textContent = 'Esa fecha ya pasó: el documento está vencido. Sube la versión vigente.'; return false; }
+      res(v.f);
+    }, 'Continuar y subir');
+    $('#mCancel').onclick = () => { closeModal(); res(null); };
+  });
+}
 async function accSubir(empId, itemId, req, file) {
   if (!navigator.onLine) return toast('Para subir documentos se necesita internet', true);
   if (file.size > 20 * 1024 * 1024) return toast('El archivo pesa más de 20 MB', true);
+  const it = itemId ? live('AccItems').find(i => i.id === itemId) : null, rq = it ? (ACC_REQS[it.tipo] || []).find(r => r.k === req) : null, esFoto = !!(rq && rq.foto);
+  if (esFoto && !/^image\//.test(file.type)) return toast('La fotografía debe ser una imagen', true);
+  const vence_dec = esFoto ? '' : await accPedirVigencia(reqName(it, req));
+  if (vence_dec === null) return;
   toast('Subiendo ' + file.name + '…');
   try {
-    const data = await fileToData(file);
-    const r = await api('POST', { action: 'accSubir', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, empresa_id: empId, item_id: itemId, req, nombre: file.name, data });
+    const data = await fileToData(file), thumb = esFoto ? await fotoThumb(file) : '';
+    const r = await api('POST', { action: 'accSubir', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, empresa_id: empId, item_id: itemId, req, nombre: file.name, data, vence_dec, thumb });
+    if (r.ok && esFoto) { S.fotos[itemId] = thumb; await DB.put('AccFotos', { id: itemId, empresa_id: empId, foto: thumb, actualizado_en: nowISO(), eliminado: '' }); }
     if (!r.ok) return toast(r.error === 'pin' ? 'Vuelve a entrar con tu PIN' : r.error, true);
     await DB.put('AccDocs', r.rec); S.AccDocs.push(r.rec); toast('Documento subido: queda por revisar'); render();
   } catch (e) { toast('No se pudo subir, intenta de nuevo', true); }
@@ -2207,11 +2252,14 @@ async function accVer(docId) {
 function finMes(n) { const d = new Date(); return ymd(new Date(d.getFullYear(), d.getMonth() + 1 + n, 0)); }
 function accAceptar(docId) {
   const d = freshR('AccDocs', { id: docId });
-  const VIG = { 'Sin vencimiento': '', 'Fin de este mes': finMes(0), 'Fin del próximo mes': finMes(1), '6 meses': addDays(today(), 182), '1 año': addDays(today(), 365), 'Otra fecha (abajo)': null };
+  const dec = d.vence_dec && d.vence_dec !== 'Sin vencimiento' ? d.vence_dec : '';
+  const DEC = d.vence_dec ? `La indicada por la empresa (${vigTxt(d.vence_dec)})` : null;
+  const VIG = { ...(DEC ? { [DEC]: dec } : {}), 'Sin vencimiento': '', 'Fin de este mes': finMes(0), 'Fin del próximo mes': finMes(1), '6 meses': addDays(today(), 182), '1 año': addDays(today(), 365), 'Otra fecha (abajo)': null };
   formModal('Aceptar documento', [
-    { k: 'vig', label: 'Vigencia', type: 'select', opts: Object.keys(VIG), v: /sua|op_|pago|imss/.test(d.req) ? 'Fin del próximo mes' : 'Sin vencimiento' },
+    { k: 'vig', label: `Vigencia${DEC ? ' (verifica que coincida con el documento)' : ''}`, type: 'select', opts: Object.keys(VIG), v: DEC || (/sua|op_|pago|imss/.test(d.req) ? 'Fin del próximo mes' : 'Sin vencimiento') },
     { k: 'f', label: 'Otra fecha de vencimiento', type: 'date' }
   ], async v => {
+    if (VIG[v.vig] === null && !v.f) { $('#mErr').textContent = 'Indica la otra fecha de vencimiento'; return false; }
     const vence = VIG[v.vig] === null ? v.f : VIG[v.vig];
     await save('AccDocs', { ...d, estado: 'Aprobado', motivo: '', vence: vence || '', revisor: S.me.nombre, revisado_en: nowISO() }, { silent: true }); toast('Documento aceptado');
   }, 'Aceptar');
@@ -2228,8 +2276,8 @@ function renderAccRevisar() {
   const list = accPendientes().sort((a, b) => String(a.subido_en).localeCompare(String(b.subido_en)));
   $('#main').innerHTML = `<section class="view wide">
     <p class="mut sm">Documentos que subieron las empresas (o el personal desde la app) y esperan revisión. Al aceptar se registra la vigencia; al rechazar, la empresa ve el motivo en su liga.</p>
-    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Subido</th><th>Empresa</th><th>Persona / vehículo</th><th>Documento</th><th></th></tr></thead><tbody>
-      ${list.map(d => { const e = accEmp(d.empresa_id), it = d.item_id ? live('AccItems').find(i => i.id === d.item_id) : null; return `<tr><td class="nowrap">${fmtDT(d.subido_en)}</td><td>${esc(e.nombre)}</td><td>${it ? esc(it.nombre) + ` <span class="mut sm">${ACC_TIPO1[it.tipo]}</span>` : '<span class="mut">Empresa</span>'}</td><td>${esc(reqName(it, d.req))}</td>
+    ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Subido</th><th>Empresa</th><th>Persona / vehículo</th><th>Documento</th><th>Vigencia indicada</th><th></th></tr></thead><tbody>
+      ${list.map(d => { const e = accEmp(d.empresa_id), it = d.item_id ? live('AccItems').find(i => i.id === d.item_id) : null; return `<tr><td class="nowrap">${fmtDT(d.subido_en)}</td><td>${esc(e.nombre)}</td><td>${it ? esc(it.nombre) + ` <span class="mut sm">${ACC_TIPO1[it.tipo]}</span>` : '<span class="mut">Empresa</span>'}</td><td>${esc(reqName(it, d.req))}</td><td class="nowrap">${d.vence_dec ? vigTxt(d.vence_dec) : '—'}</td>
         <td class="nowrap">${canRev() ? `<button class="btn sm" data-dv="${esc(d.id)}">Ver</button> <button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button> <button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div>` : '<p class="empty">No hay documentos por revisar. ✔</p>'}
   </section>`;
@@ -2257,7 +2305,107 @@ function renderAccConsulta() {
   const inp = $('#acQ');
   inp.oninput = () => { S.acQ = inp.value; clearTimeout(S.acT); S.acT = setTimeout(renderAccConsulta, 150); };
   if (keep) { inp.focus(); inp.setSelectionRange(caret, caret); }
-  $$('[data-goemp]').forEach(tr => tr.onclick = () => { S.accEmp = tr.dataset.goemp; S.accOpen = tr.dataset.goit; location.hash = '#acc/empresas'; render(); });
+  $$('[data-goemp]').forEach(tr => tr.onclick = () => { if (S.mod === 'lector') return lectorResultado(live('AccItems').find(i => i.id === tr.dataset.goit), true); S.accEmp = tr.dataset.goemp; S.accOpen = tr.dataset.goit; location.hash = '#acc/empresas'; render(); });
+}
+
+/* =====================================================================
+   LECTOR QR DE ACCESO (caseta) — funciona sin internet con lo guardado en el teléfono
+   ===================================================================== */
+const PAGES = location.origin + location.pathname.replace(/[^/]*$/, '');
+function accQrModal(id) {
+  let it = live('AccItems').find(i => i.id === id); const e = it && accEmp(it.empresa_id);
+  if (!it || !e) return;
+  if (!it.qr) {
+    if (!canRev()) return toast('Este QR aún no está disponible; sincroniza con internet', true);
+    it = { ...freshR('AccItems', it), qr: accClave().slice(0, 20) }; save('AccItems', it, { silent: true }).then(() => queueSync(300));
+  }
+  const o = { t: accQrText(it), n: it.nombre, d: it.detalle || '', e: e.nombre, k: ACC_TIPO1[it.tipo] };
+  const url = accQrCanvas(o).toDataURL('image/png'), fname = ('QR acceso - ' + it.nombre).replace(/[\\/:*?"<>|]/g, ' ') + '.png';
+  modal(`<h2>QR de acceso</h2><img class="qrimg" src="${url}" alt="QR de acceso">
+    <p class="mut sm">El QR no cambia: si después vence o se rechaza un documento, el lector mostrará "NO AUTORIZADO".</p>
+    <div class="acts"><a class="btn pri" href="${url}" download="${esc(fname)}">Descargar imagen</a>${navigator.share ? '<button class="btn" id="qShare">Compartir</button>' : ''}<button class="btn" id="mCancel">Cerrar</button></div>`);
+  $('#mCancel').onclick = closeModal;
+  if ($('#qShare')) $('#qShare').onclick = async () => { try { const b = await (await fetch(url)).blob(); const f = new File([b], fname, { type: 'image/png' }); if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: 'QR de acceso' }); else await navigator.share({ title: 'QR de acceso', url: accQrLink(PAGES, it, e.nombre) }); } catch (x) { } };
+}
+
+function renderLector() {
+  const old = !S.lastSync || (Date.now() - new Date(S.lastSync).getTime()) > 24 * 36e5;
+  $('#main').innerHTML = `<section class="view lector">
+    <div class="lcam"><video id="lvid" playsinline muted></video><div class="lframe"></div><p id="lmsg">Toca <b>Abrir cámara</b> y apunta al código QR</p></div>
+    <div class="row wrap lacts"><button class="btn pri" id="lStart">📷 Abrir cámara</button><label class="btn">Leer desde una foto<input type="file" accept="image/*" hidden id="lFile"></label></div>
+    <p class="sm ${old ? 'red' : 'mut'}">Funciona sin internet con la información guardada en este teléfono · actualizada: <b>${S.lastSync ? fmtDT(S.lastSync) : 'nunca'}</b>${old ? ' · conéctate a internet para actualizarla' : ''}</p>
+    ${isLector() ? '<p class="mut sm">Usuario de solo consulta: no puede modificar ningún registro.</p>' : ''}
+  </section>`;
+  $('#lStart').onclick = lectorStart;
+  $('#lFile').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    const img = new Image(), u = URL.createObjectURL(f);
+    img.onload = () => { const s = Math.min(1, 1200 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); const d = g.getImageData(0, 0, c.width, c.height), r = jsQR(d.data, c.width, c.height); if (r && r.data) lectorResultado(r.data); else toast('No se encontró un código QR en la foto', true); };
+    img.src = u;
+  };
+  if (S.lectorAuto) { S.lectorAuto = false; lectorStart(); }
+}
+async function lectorStart() {
+  const v = $('#lvid'), msg = $('#lmsg'); if (!v) return;
+  lectorStop();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { msg.innerHTML = 'Este teléfono no permite usar la cámara aquí. Usa "Leer desde una foto".'; return; }
+  try { S.lectorStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false }); }
+  catch (e) { msg.innerHTML = 'No se pudo abrir la cámara. Revisa que la app tenga permiso de cámara, o usa "Leer desde una foto".'; return; }
+  v.srcObject = S.lectorStream; v.setAttribute('playsinline', ''); try { await v.play(); } catch (e) { }
+  document.querySelector('.lcam').classList.add('on'); msg.textContent = 'Apunta al código QR…';
+  let det = null;
+  try { if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) det = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { det = null; }
+  const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+  const tick = async () => {
+    if (!S.lectorStream) return;
+    let txt = null;
+    try {
+      if (v.readyState >= 2 && v.videoWidth) {
+        if (det) { const r = await det.detect(v); if (r.length) txt = r[0].rawValue; }
+        else { const s = Math.min(1, 800 / Math.max(v.videoWidth, v.videoHeight)); c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s); g.drawImage(v, 0, 0, c.width, c.height); const d = g.getImageData(0, 0, c.width, c.height), r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'dontInvert' }); if (r && r.data) txt = r.data; }
+      }
+    } catch (e) { det = null; }
+    if (txt) { lectorStop(); lectorResultado(txt); return; }
+    S.lectorT = setTimeout(tick, 120);
+  };
+  tick();
+}
+function lectorStop() {
+  clearTimeout(S.lectorT);
+  if (S.lectorStream) { S.lectorStream.getTracks().forEach(t => t.stop()); S.lectorStream = null; }
+  const v = $('#lvid'); if (v) v.srcObject = null; const cam = document.querySelector('.lcam'); if (cam) cam.classList.remove('on');
+}
+// x: texto leído del QR, o el registro elegido en la consulta (directo)
+function lectorResultado(x, directo) {
+  let it = null, e = null, st = null, why = '';
+  if (directo) it = x;
+  else {
+    const p = accQrParse(x);
+    if (!p) why = 'El código no es un QR de acceso de la PSFV Solem';
+    else {
+      it = S.AccItems.find(i => i.id === p.id);
+      if (!it) why = 'No se encontró en este teléfono. Si se registró recientemente, conéctate a internet para actualizar.';
+      else if (it.eliminado === 'TRUE') why = 'Fue dado de baja de la documentación de acceso';
+      else if (!it.qr || it.qr !== p.qr) why = 'QR no válido o reemplazado';
+    }
+  }
+  if (it && !why) { e = accEmp(it.empresa_id); if (!e) why = 'La empresa fue dada de baja'; else st = accItemStatus(live('AccDocs'), e, it); }
+  const ok = !why && st && st.autorizado, motivos = why ? [why] : (st ? st.motivos : []);
+  const foto = it && S.fotos[it.id];
+  try { navigator.vibrate && navigator.vibrate(ok ? 120 : [120, 90, 120, 90, 120]); } catch (z) { }
+  const old = $('#lres'); if (old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'lres'; ov.className = 'lres ' + (ok ? 'ok' : 'no');
+  ov.innerHTML = `<div class="lcard">
+    <div class="lphoto">${foto ? `<img src="${foto}" alt="Fotografía">` : '<div class="nofoto">Sin fotografía</div>'}</div>
+    ${it ? `<h2>${esc(it.nombre)}</h2><p class="mut">${esc([ACC_TIPO1[it.tipo], it.detalle].filter(Boolean).join(' · '))}</p>${e ? `<p><b>${esc(e.nombre)}</b></p>` : ''}` : ''}
+    <div class="lst">${ok ? 'AUTORIZADO' : 'NO AUTORIZADO'}</div>
+    ${!ok && motivos.length ? `<ul class="lmot">${motivos.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
+    <p class="mut sm">Verificado ${fmtD(today())} ${hm(new Date())} · información del teléfono al ${S.lastSync ? fmtDT(S.lastSync) : '—'}</p>
+    <div class="row wrap" style="justify-content:center">${directo ? '' : '<button class="btn pri" id="lOtro">Escanear otro</button>'}<button class="btn" id="lCerrar">Cerrar</button></div></div>`;
+  document.body.appendChild(ov); document.body.classList.add('noscroll');
+  const close = () => { ov.remove(); document.body.classList.remove('noscroll'); };
+  $('#lCerrar').onclick = close;
+  if ($('#lOtro')) $('#lOtro').onclick = () => { close(); lectorStart(); };
 }
 
 /* ---------------- usuarios (coordinador) ---------------- */
@@ -2266,7 +2414,7 @@ function renderUsuarios() {
   $('#main').innerHTML = `<section class="view">
     <h2>Usuarios de la app</h2>
     <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador es el único que cierra hallazgos y edita o elimina registros. El <b>Responsable de planta</b> consulta todo, ve reportes y firma de enterado cada documento.</p>
-    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option><option value="visitante">Visitante (solo consulta, no guarda nada)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
+    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option><option value="visitante">Visitante (solo consulta, no guarda nada)</option><option value="lector">Lector QR (caseta: solo escanea y consulta el acceso)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
     <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${ROLES[u.rol] || 'Supervisor'}${u.rol === 'responsable' ? (u.firma ? ' · firma registrada' : ' · <span class="red">sin firma registrada</span>') : ''}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
       <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button>${u.rol === 'supervisor' || u.rol === 'responsable' ? `<button class="btn sm ${u.rev_docs === 'Sí' ? 'ok' : ''}" data-rev="${esc(u.id)}" title="Puede aceptar o rechazar documentos de acceso">${u.rev_docs === 'Sí' ? '✔ Revisa documentos' : 'Revisa documentos: No'}</button>` : ''}<button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
   </section>`;
