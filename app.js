@@ -291,10 +291,41 @@ function combo(inputSel, field, onPick) {
     if (!list.length || (list.length === 1 && norm(list[0]) === q)) { box.classList.add('hide'); return; }
     box.innerHTML = list.map(v => `<button type="button" data-v="${esc(v)}">${esc(v)}</button>`).join('');
     box.classList.remove('hide');
+    fitBox();
   };
+  // La lista se ajusta al espacio visible (arriba de la barra de Guardar y del teclado) para poder deslizarla completa
+  const fitBox = () => {
+    const vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : window.innerHeight;
+    const bar = document.querySelector('body > .bar, #main ~ .bar, .bar');
+    const barTop = bar && getComputedStyle(bar).position === 'fixed' ? Math.min(vh, bar.getBoundingClientRect().top) : vh;
+    let room = barTop - inp.getBoundingClientRect().bottom - 8;
+    if (room < 200) { window.scrollBy(0, 200 - room); room = barTop - inp.getBoundingClientRect().bottom - 8; }
+    box.style.maxHeight = Math.max(140, Math.min(300, room)) + 'px';
+  };
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (!box.classList.contains('hide')) fitBox(); });
   inp.addEventListener('focus', show); inp.addEventListener('input', show);
-  inp.addEventListener('blur', () => setTimeout(() => box.classList.add('hide'), 180));
-  box.addEventListener('pointerdown', e => { const b = e.target.closest('[data-v]'); if (!b) return; e.preventDefault(); inp.value = b.dataset.v; inp.dispatchEvent(new Event('input', { bubbles: true })); box.classList.add('hide'); if (onPick) onPick(b.dataset.v); });
+  const pick = v => { inp.value = v; inp.dispatchEvent(new Event('input', { bubbles: true })); box.classList.add('hide'); if (onPick) onPick(v); };
+  // Deslizar el dedo recorre la lista; solo un toque sin mover el dedo elige la opción.
+  let pd = null, lastTouch = 0;
+  const touched = () => { lastTouch = Date.now(); };
+  box.addEventListener('pointerdown', e => {
+    touched(); const b = e.target.closest('[data-v]');
+    pd = b ? { b, x: e.clientX, y: e.clientY, st: box.scrollTop } : null;
+    if (e.pointerType === 'mouse') e.preventDefault(); // con mouse no se pierde el cursor del campo
+  });
+  box.addEventListener('scroll', () => { touched(); if (pd && Math.abs(box.scrollTop - pd.st) > 4) pd = null; }, { passive: true });
+  box.addEventListener('pointercancel', () => { pd = null; touched(); });
+  box.addEventListener('pointermove', e => { if (pd && (Math.abs(e.clientX - pd.x) > 10 || Math.abs(e.clientY - pd.y) > 10)) pd = null; });
+  box.addEventListener('pointerup', e => {
+    touched(); if (!pd) return;
+    const b = e.target.closest('[data-v]'), t = pd.b, st = pd.st; pd = null;
+    if (b !== t || Math.abs(box.scrollTop - st) > 4) return;
+    e.preventDefault(); pick(t.dataset.v);
+  });
+  box.addEventListener('click', e => e.preventDefault());
+  // la lista no se cierra mientras se está deslizando; se cierra al tocar fuera
+  inp.addEventListener('blur', () => setTimeout(() => { if (Date.now() - lastTouch > 600 && document.activeElement !== inp) box.classList.add('hide'); }, 200));
+  document.addEventListener('pointerdown', e => { if (!box.classList.contains('hide') && e.target !== inp && !box.contains(e.target)) box.classList.add('hide'); }, true);
 }
 function preferredNames(field) {
   const cnt = new Map(); // norm -> Map(spelling -> {n, last})

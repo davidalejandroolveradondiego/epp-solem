@@ -189,8 +189,8 @@ img.broken{background:var(--card);color:transparent;min-height:60px;min-width:60
 
 /* listas desplegables */
 .cwrap{position:relative;display:block}
-.sugg{position:absolute;left:0;right:0;top:100%;z-index:8;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,.14);max-height:260px;overflow:auto;margin-top:2px}
-.sugg button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #eef0f2;background:#fff;padding:11px 12px;font-weight:500;min-height:44px;color:var(--ink)}
+.sugg{position:absolute;left:0;right:0;top:100%;z-index:8;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,.14);max-height:260px;overflow-y:auto;margin-top:2px;touch-action:pan-y;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.sugg button{touch-action:pan-y;-webkit-user-select:none;user-select:none;display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #eef0f2;background:#fff;padding:11px 12px;font-weight:500;min-height:44px;color:var(--ink)}
 .sugg button:hover,.sugg button:focus{background:#fff4f5}
 /* tiempo por hallazgo */
 .dias{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;font-size:14px;font-weight:600}
