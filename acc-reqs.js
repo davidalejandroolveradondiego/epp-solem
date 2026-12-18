@@ -44,8 +44,8 @@ var ACC_REQS = {
     { k: 'foto', n: 'Fotografía del vehículo donde se vean las placas', foto: 1 },
     { k: 'tarjeta', n: 'Tarjeta de circulación' },
     { k: 'poliza', n: 'Póliza de seguro' },
-    { k: 'mantto', n: 'Mantenimiento del vehículo (bitácora o documento que lo acredite)' },
-    { k: 'extintor', n: 'Extintor (foto con su etiqueta vigente)' }
+    { k: 'mantto', n: 'Mantenimiento del vehículo (bitácora o documento que lo acredite)', opt: 1 },
+    { k: 'extintor', n: 'Extintor (foto con su etiqueta vigente)', opt: 1 }
   ],
   maquinaria: [
     { k: 'foto', n: 'Fotografía del equipo / maquinaria', foto: 1 },
@@ -59,9 +59,15 @@ var ACC_TIPOS = { personal: 'Personal', visita: 'Visitas', vehiculo: 'Vehículos
 var ACC_TIPO1 = { personal: 'Persona', visita: 'Visita', vehiculo: 'Vehículo', maquinaria: 'Maquinaria' };
 
 function accHoy() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
-// Requisitos que aplican a un renglón (empresa: grupo 'empresa'/'tecnica'; si no, el tipo del elemento)
-function accReqsFor(grupo, it) {
+// Requisitos que el coordinador deshabilitó para una empresa ('empresa:repse', 'tecnica:planning', 'induccion'…)
+function accOff(emp) { return String((emp && emp.req_off) || '').split(',').filter(function (x) { return x; }); }
+function accFmt(d) { var p = String(d || '').slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : ''; }
+// La inducción de planta vale 12 meses
+function accIndVence(it) { var d = String((it && it.induccion) || '').slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return ''; return (Number(d.slice(0, 4)) + 1) + d.slice(4); }
+// Requisitos que aplican a un renglón (empresa: grupo 'empresa'/'tecnica'; si no, el tipo del elemento). off: deshabilitados por el coordinador
+function accReqsFor(grupo, it, off) {
   return (ACC_REQS[grupo] || []).filter(function (r) {
+    if (!it && off && off.indexOf(grupo + ':' + r.k) >= 0) return false;
     if (!r.cond) return true;
     var ext = it && it.extranjero === 'Sí';
     if (r.cond === 'nacional') return !ext;
@@ -81,8 +87,8 @@ function accDocState(docs, empId, itemId, req) {
   return { s: d.estado || 'Por revisar', d: d };
 }
 // Estado de un grupo de requisitos: {s, falta:[], revisar:n}
-function accGroupStatus(docs, empId, itemId, grupo, it) {
-  var reqs = accReqsFor(grupo, it), falta = [], revisar = 0, ok = 0, total = 0;
+function accGroupStatus(docs, empId, itemId, grupo, it, off) {
+  var reqs = accReqsFor(grupo, it, off), falta = [], revisar = 0, ok = 0, total = 0;
   reqs.forEach(function (r) {
     var st = accDocState(docs, empId, itemId, (itemId ? '' : grupo + ':') + r.k);
     if (st.s === 'Por revisar') revisar++;
@@ -94,14 +100,18 @@ function accGroupStatus(docs, empId, itemId, grupo, it) {
   var s = falta.length ? 'Incompleto' : (ok < total ? 'En revisión' : 'Completo');
   return { s: s, falta: falta, revisar: revisar, ok: ok, total: total };
 }
-// ¿Puede entrar? Personal: sus documentos + inducción + (contratistas) documentación de la empresa al corriente
+// ¿Puede entrar? Personal: sus documentos + inducción vigente (12 meses, si aplica) + (contratistas) documentación de la empresa al corriente
 function accItemStatus(docs, emp, it) {
+  var off = accOff(emp);
   var g = accGroupStatus(docs, emp.id, it.id, it.tipo, it);
   var motivos = g.falta.slice();
   if (g.s === 'En revisión') motivos.push('Documentos en revisión');
-  if (it.tipo === 'personal' && !it.induccion) motivos.push('Falta la inducción de planta');
+  if (it.tipo === 'personal' && off.indexOf('induccion') < 0) {
+    if (!it.induccion) motivos.push('Falta la inducción de planta');
+    else if (accIndVence(it) < accHoy()) motivos.push('Inducción de planta vencida el ' + accFmt(accIndVence(it)) + ': debe tomarla de nuevo');
+  }
   if (emp.tipo !== 'Propia' && it.tipo === 'personal') {
-    var e = accGroupStatus(docs, emp.id, '', 'empresa', null);
+    var e = accGroupStatus(docs, emp.id, '', 'empresa', null, off);
     if (e.s !== 'Completo') motivos.push('La empresa tiene documentación pendiente');
   }
   return { autorizado: !motivos.length, motivos: motivos, docs: g };

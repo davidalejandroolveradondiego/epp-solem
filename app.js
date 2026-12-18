@@ -2063,7 +2063,7 @@ const reqName = (item, req) => { if (!item) { const [g, k] = String(req).split('
 function accClave() { const a = new Uint8Array(24); crypto.getRandomValues(a); return [...a].map(b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join(''); }
 function accEmpStatus(e) {
   const docs = live('AccDocs'), items = live('AccItems').filter(i => i.empresa_id === e.id);
-  const g = e.tipo === 'Propia' ? { s: 'Completo', ok: 0, total: 0, revisar: 0 } : accGroupStatus(docs, e.id, '', 'empresa', null);
+  const g = e.tipo === 'Propia' ? { s: 'Completo', ok: 0, total: 0, revisar: 0 } : accGroupStatus(docs, e.id, '', 'empresa', null, accOff(e));
   const pers = items.filter(i => i.tipo === 'personal' || i.tipo === 'visita');
   const aut = pers.filter(i => accItemStatus(docs, e, i).autorizado).length;
   const rev = docs.filter(d => d.empresa_id === e.id && d.estado === 'Por revisar').length;
@@ -2081,6 +2081,7 @@ function renderAccEmpresas() {
     <p class="mut sm">Cada empresa recibe su propia liga para subir documentos. Solo ve su información; nunca la de otras empresas.</p>
     ${list.length ? `<div class="acards">${list.map(e => { const st = accEmpStatus(e); return `<button class="acard" data-emp="${esc(e.id)}">
       <div class="hrow"><b>${esc(e.nombre)}</b>${e.tipo === 'Propia' ? '<span class="tag">Personal propio</span>' : accPill(st.g.s)}</div>
+      ${e.tipo !== 'Propia' && (e.actividades || e.fecha_inicio) ? `<div class="sm">${esc(e.actividades || '')}${e.fecha_inicio ? ` · inicio <b>${fmtD(e.fecha_inicio)}</b>` : ''}</div>` : ''}
       <div class="mut sm">${e.tipo === 'Propia' ? '' : `Documentación de empresa: ${st.g.ok}/${st.g.total} · `}Personal autorizado: <b>${st.aut}</b> de ${st.pers}${st.veh ? ` · ${st.veh} vehículo(s)` : ''}${st.maq ? ` · ${st.maq} maquinaria` : ''}</div>
       ${st.rev ? `<div class="sm"><span class="pill pV">${st.rev} por revisar</span></div>` : ''}${e.liga_activa === 'No' ? '<div class="sm red">Liga desactivada</div>' : ''}</button>`; }).join('')}</div>`
       : `<p class="empty">${live('AccEmpresas').length ? 'Ninguna empresa coincide.' : 'Aún no hay empresas. Agrega la primera con "Nueva empresa".'}</p>`}
@@ -2089,11 +2090,13 @@ function renderAccEmpresas() {
   $$('[data-emp]').forEach(b => b.onclick = () => { S.accEmp = b.dataset.emp; renderAccEmpresas(); window.scrollTo(0, 0); });
   if ($('#accNew')) $('#accNew').onclick = () => formModal('Nueva empresa / contratista', [
     { k: 'nombre', label: 'Nombre de la empresa', req: true }, { k: 'tipo', label: 'Tipo', type: 'select', opts: ['Contratista', 'Propia (Solem / Grupo Ortiz)'], v: 'Contratista' },
-    { k: 'contacto', label: 'Contacto (quien subirá los documentos)' }, { k: 'telefono', label: 'Teléfono (para enviar la liga por WhatsApp)' }, { k: 'correo', label: 'Correo' }
+    { k: 'contacto', label: 'Contacto (quien subirá los documentos)' }, { k: 'telefono', label: 'Teléfono (para enviar la liga por WhatsApp)' }, { k: 'correo', label: 'Correo' },
+    { k: 'actividades', label: 'Actividades que va a ejecutar (solo contratistas)', type: 'textarea' }, { k: 'fecha_inicio', label: 'Fecha de inicio de sus actividades (solo contratistas)', type: 'date' }
   ], async v => {
     const nombre = canonical('empresa', v.nombre);
+    if (!v.tipo.startsWith('Propia') && (!v.actividades || !v.fecha_inicio)) { $('#mErr').textContent = 'Para contratistas indica las actividades y la fecha de inicio'; return false; }
     if (live('AccEmpresas').some(e => norm(e.nombre) === norm(nombre))) return toast('Esa empresa ya existe', true);
-    const e = { id: uid('AE'), nombre, tipo: v.tipo.startsWith('Propia') ? 'Propia' : 'Contratista', contacto: v.contacto, telefono: v.telefono, correo: v.correo, clave: accClave(), liga_activa: 'Sí', notas: '', creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
+    const e = { id: uid('AE'), nombre, tipo: v.tipo.startsWith('Propia') ? 'Propia' : 'Contratista', contacto: v.contacto, telefono: v.telefono, correo: v.correo, actividades: v.tipo.startsWith('Propia') ? '' : v.actividades, fecha_inicio: v.tipo.startsWith('Propia') ? '' : v.fecha_inicio, req_off: '', clave: accClave(), liga_activa: 'Sí', notas: '', creado_por: S.me.nombre, creado_en: nowISO(), eliminado: '' };
     await save('AccEmpresas', e, { silent: true }); S.accEmp = e.id; toast('Empresa creada: comparte su liga para que suba documentos');
   }, 'Crear empresa');
 }
@@ -2108,34 +2111,41 @@ function renderAccEmpresa(e) {
     <button class="lnk" id="accBack">‹ Todas las empresas</button>
     <div class="hrow"><h2 style="margin:6px 0">${esc(e.nombre)}</h2>${own ? '<span class="tag">Personal propio</span>' : accPill(st.g.s)}</div>
     <div class="mut sm">${esc([e.contacto, e.telefono, e.correo].filter(Boolean).join(' · '))}</div>
+    ${own ? '' : `<div class="sec actinfo"><b>Actividades:</b> ${esc(e.actividades || '—')}<br><b>Inicio de actividades:</b> ${e.fecha_inicio ? fmtD(e.fecha_inicio) : '—'}</div>`}
     <p class="sm">Personal autorizado para ingresar: <b>${st.aut}</b> de ${st.pers}${st.rev ? ` · <span class="pill pV">${st.rev} documento(s) por revisar</span>` : ''}</p>
     ${rev ? `<div class="sec liga"><div class="sechd"><h2>Liga para subir documentos</h2></div>
       ${e.liga_activa === 'No' ? '<p class="red">La liga está desactivada: nadie puede subir documentos con ella.</p>' : `<input class="lk" readonly value="${esc(link)}">`}
       <div class="row wrap">${e.liga_activa !== 'No' ? `<button class="btn pri" data-ac="copy">Copiar liga</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/${tel ? '52' + tel.slice(-10) : ''}?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a><a class="btn" href="mailto:${esc(e.correo || '')}?subject=${encodeURIComponent('Documentación de acceso · PSFV Solem')}&body=${encodeURIComponent(msg)}">Enviar por correo</a>` : ''}
         <button class="btn" data-ac="regen">Generar liga nueva</button><button class="btn" data-ac="toggle">${e.liga_activa === 'No' ? 'Activar liga' : 'Desactivar liga'}</button><button class="btn" data-ac="edit">Editar datos</button></div>
       <p class="mut sm">Con la liga, ${esc(e.nombre)} ve solo su propia información y el estado de cada documento (aceptado, rechazado con motivo o en espera de revisión). "Generar liga nueva" anula la anterior.</p></div>` : ''}
-    ${own ? '' : `<div class="sec"><div class="sechd"><h2>Documentación de la empresa</h2>${accPill(st.g.s)}</div>${accReqRows(e, null, 'empresa')}</div>
-    <div class="sec"><div class="sechd"><h2>Documentación técnica y aseguramiento de calidad</h2></div>${accReqRows(e, null, 'tecnica')}</div>`}
-    ${['personal', 'visita', 'vehiculo', 'maquinaria'].map(t => { const its = items.filter(i => i.tipo === t); return `<div class="sec"><div class="sechd"><h2>${ACC_TIPOS[t]} <span class="mut sm">${its.length}</span></h2>${rev ? `<button class="btn sm" data-add="${t}">+ Agregar</button>` : ''}</div>
+    ${own ? '' : `<div class="sec"><div class="sechd"><h2>Documentación de la empresa</h2>${accPill(st.g.s)}${accOffBtns('empresa')}</div>${accReqRows(e, null, 'empresa')}</div>
+    <div class="sec"><div class="sechd"><h2>Documentación técnica y aseguramiento de calidad</h2>${accOffBtns('tecnica')}</div>${accReqRows(e, null, 'tecnica')}</div>`}
+    ${['personal', 'visita', 'vehiculo', 'maquinaria'].map(t => { const its = items.filter(i => i.tipo === t); return `<div class="sec"><div class="sechd"><h2>${ACC_TIPOS[t]} <span class="mut sm">${its.length}</span></h2>${t === 'personal' && isCoord() ? `<button class="btn sm ${accOff(e).includes('induccion') ? '' : 'ok'}" data-offind="1" title="Requisito de inducción de planta para el personal de esta empresa">${accOff(e).includes('induccion') ? 'Inducción: no requerida' : '✔ Inducción requerida'}</button>` : ''}${rev ? `<button class="btn sm" data-add="${t}">+ Agregar</button>` : ''}</div>
       ${its.length ? its.map(i => accItemHtml(e, i)).join('') : '<p class="mut sm">Sin registros.</p>'}</div>`; }).join('')}
     ${isCoord() ? '<div class="row"><button class="btn danger" data-ac="delemp">Eliminar empresa</button></div>' : ''}
   </section>`;
   $('#accBack').onclick = () => { S.accEmp = null; renderAccEmpresas(); };
   bindAccRows(e);
+  const setOff = async off => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), req_off: [...new Set(off)].join(',') }, { silent: true }); render(); queueSync(300); };
+  $$('[data-off]').forEach(b => b.onclick = () => { const k = b.dataset.off, off = accOff(freshR('AccEmpresas', e)); setOff(off.includes(k) ? off.filter(x => x !== k) : [...off, k]); });
+  $$('[data-offall]').forEach(b => b.onclick = () => { const [g, on] = b.dataset.offall.split('|'), keys = ACC_REQS[g].map(r => g + ':' + r.k), off = accOff(freshR('AccEmpresas', e)).filter(x => !keys.includes(x)); setOff(on === '1' ? off : [...off, ...keys]); });
+  $$('[data-offind]').forEach(b => b.onclick = () => { const off = accOff(freshR('AccEmpresas', e)); setOff(off.includes('induccion') ? off.filter(x => x !== 'induccion') : [...off, 'induccion']); });
   $$('[data-add]').forEach(b => b.onclick = () => accItemForm(e, { tipo: b.dataset.add }));
   $$('[data-ac]').forEach(b => b.onclick = async () => {
     const a = b.dataset.ac;
     if (a === 'copy') { try { await navigator.clipboard.writeText(link); toast('Liga copiada'); } catch (x) { const i = $('.lk'); i.select(); document.execCommand('copy'); toast('Liga copiada'); } }
     if (a === 'regen') confirmBox('¿Generar una liga nueva? La liga anterior dejará de funcionar.', 'Generar', async () => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), clave: accClave(), liga_activa: 'Sí' }); toast('Liga nueva generada: compártela de nuevo'); });
     if (a === 'toggle') { await save('AccEmpresas', { ...freshR('AccEmpresas', e), liga_activa: e.liga_activa === 'No' ? 'Sí' : 'No' }); }
-    if (a === 'edit') formModal('Editar empresa', [{ k: 'nombre', label: 'Nombre', v: e.nombre, req: true }, { k: 'contacto', label: 'Contacto', v: e.contacto }, { k: 'telefono', label: 'Teléfono', v: e.telefono }, { k: 'correo', label: 'Correo', v: e.correo }], async v => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), ...v }, { silent: true }); });
+    if (a === 'edit') formModal('Editar empresa', [{ k: 'nombre', label: 'Nombre', v: e.nombre, req: true }, { k: 'contacto', label: 'Contacto', v: e.contacto }, { k: 'telefono', label: 'Teléfono', v: e.telefono }, { k: 'correo', label: 'Correo', v: e.correo },
+      ...(own ? [] : [{ k: 'actividades', label: 'Actividades que va a ejecutar', type: 'textarea', v: e.actividades, req: true }, { k: 'fecha_inicio', label: 'Fecha de inicio de sus actividades', type: 'date', v: e.fecha_inicio, req: true }])], async v => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), ...v }, { silent: true }); });
     if (a === 'delemp') confirmBox(`¿Eliminar ${e.nombre} y toda su documentación de acceso? Su liga dejará de funcionar.`, 'Eliminar', async () => { await save('AccEmpresas', { ...freshR('AccEmpresas', e), eliminado: 'TRUE', liga_activa: 'No' }); S.accEmp = null; render(); });
   });
 }
+const accOffBtns = g => isCoord() ? `<span class="row" style="gap:6px"><button class="btn sm" data-offall="${g}|1">Habilitar todos</button><button class="btn sm" data-offall="${g}|0">Deshabilitar todos</button></span>` : '';
 function accItemHtml(e, it) {
   const docs = live('AccDocs'), st = accItemStatus(docs, e, it), g = st.docs, persona = it.tipo === 'personal' || it.tipo === 'visita';
   const flags = [it.extranjero === 'Sí' && 'extranjero', it.conductor === 'Sí' && 'conductor', it.especifico === 'Sí' && 'trabajo específico (DC-3)'].filter(Boolean);
-  return `<details class="aitem" ${S.accOpen === it.id ? 'open' : ''} data-it="${esc(it.id)}"><summary>${S.fotos[it.id] ? `<img class="athumb" src="${S.fotos[it.id]}" alt="">` : ''}<div class="anm"><b>${esc(it.nombre)}</b><div class="mut sm">${esc(it.detalle || '')}${flags.length ? ' · ' + flags.join(', ') : ''}${it.tipo === 'personal' ? (it.induccion ? ` · inducción ${fmtD(it.induccion)}` : ' · <span class="red">sin inducción</span>') : ''}</div></div>
+  return `<details class="aitem" ${S.accOpen === it.id ? 'open' : ''} data-it="${esc(it.id)}"><summary>${S.fotos[it.id] ? `<img class="athumb" src="${S.fotos[it.id]}" alt="">` : ''}<div class="anm"><b>${esc(it.nombre)}</b><div class="mut sm">${esc(it.detalle || '')}${flags.length ? ' · ' + flags.join(', ') : ''}${it.tipo === 'personal' ? (accOff(e).includes('induccion') ? ' · inducción no requerida' : !it.induccion ? ' · <span class="red">sin inducción</span>' : accIndVence(it) < today() ? ` · <span class="red">inducción vencida (${fmtD(accIndVence(it))})</span>` : ` · inducción ${fmtD(it.induccion)} (vigente hasta ${fmtD(accIndVence(it))})`) : ''}</div></div>
     ${persona ? (st.autorizado ? '<span class="pill pB">Autorizado</span>' : '<span class="pill pM">No autorizado</span>') : accPill(g.s)}</summary>
     <div class="abody">${accReqRows(e, it, it.tipo)}
       ${!st.autorizado && persona ? `<p class="sm red">Falta para autorizar: ${st.motivos.map(esc).join(' · ')}</p>` : ''}
@@ -2144,9 +2154,10 @@ function accItemHtml(e, it) {
     </div></details>`;
 }
 function accReqRows(e, it, grupo) {
-  const docs = live('AccDocs'), rev = canRev();
+  const docs = live('AccDocs'), rev = canRev(), off = accOff(e);
   return accReqsFor(grupo, it).map(r => {
     const key = it ? r.k : grupo + ':' + r.k, st = accDocState(docs, e.id, it ? it.id : '', key), d = st.d;
+    if (!it && off.includes(key)) return `<div class="areq off"><div class="t">${esc(r.n)}</div><div class="a"><span class="pill pA">No requerido</span>${isCoord() ? `<button class="btn sm" data-off="${esc(key)}">Habilitar</button>` : ''}</div></div>`;
     return `<div class="areq"><div class="t">${esc(r.n)}${r.opt ? ' <span class="mut sm">(opcional / si aplica)</span>' : ''}
         ${d ? `<div class="mut sm">${esc(d.nombre_archivo)} · ${esc(d.subido_por)} · ${fmtDT(d.subido_en)}${d.vence_dec ? ` · vigencia indicada: <b>${vigTxt(d.vence_dec)}</b>` : ''}${d.vence ? ` · aceptado hasta ${fmtD(d.vence)}` : ''}${d.revisor ? ` · revisó ${esc(d.revisor)}` : ''}</div>` : ''}
         ${st.s === 'Rechazado' && d.motivo ? `<div class="sm red">Motivo: ${esc(d.motivo)}</div>` : ''}</div>
@@ -2154,6 +2165,7 @@ function accReqRows(e, it, grupo) {
         ${d && rev ? `<button class="btn sm" data-dv="${esc(d.id)}">Ver</button>` : ''}
         ${d && rev && d.estado !== 'Aprobado' ? `<button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button>` : ''}
         ${d && rev && d.estado !== 'Rechazado' ? `<button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}
+        ${!it && isCoord() ? `<button class="btn sm" data-off="${esc(key)}" title="La empresa ya no tendrá que entregar este documento">Deshabilitar</button>` : ''}
         ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden accept="${r.foto ? 'image/*' : 'application/pdf,image/*'}" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
   }).join('');
 }
@@ -2164,7 +2176,7 @@ function bindAccRows(e) {
   $$('[data-dno]').forEach(b => b.onclick = () => accRechazar(b.dataset.dno));
   $$('[data-qr]').forEach(b => b.onclick = () => accQrModal(b.dataset.qr));
   $$('[data-up]').forEach(inp => inp.onchange = () => { if (inp.files[0]) accSubir(inp.dataset.ue, inp.dataset.ui, inp.dataset.up, inp.files[0]); });
-  $$('[data-ind]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.ind }); formModal('Inducción de planta', [{ k: 'f', label: 'Fecha en que asistió a la inducción (y se anotó en el listado de asistencia)', type: 'date', v: it.induccion || today(), req: true }], async v => { await save('AccItems', { ...it, induccion: v.f, induccion_por: S.me.nombre }, { silent: true }); toast('Inducción registrada'); }, 'Guardar'); });
+  $$('[data-ind]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.ind }); formModal('Inducción de planta', [{ k: 'f', label: 'Fecha en que asistió a la inducción (y se anotó en el listado de asistencia) · vigencia: 12 meses', type: 'date', v: it.induccion || today(), req: true }], async v => { await save('AccItems', { ...it, induccion: v.f, induccion_por: S.me.nombre }, { silent: true }); toast('Inducción registrada'); }, 'Guardar'); });
   $$('[data-ied]').forEach(b => b.onclick = () => accItemForm(e, freshR('AccItems', { id: b.dataset.ied })));
   $$('[data-idel]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.idel }); confirmBox(`¿Quitar a "${it.nombre}" de ${e.nombre}?`, 'Quitar', async () => { await save('AccItems', { ...it, eliminado: 'TRUE' }); }); });
 }

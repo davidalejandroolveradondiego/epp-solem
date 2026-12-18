@@ -332,3 +332,5 @@ body.noscroll{overflow:hidden}
 .lres .lst{margin:14px 0 8px;padding:16px 8px;border-radius:12px;font:800 30px/1.1 system-ui,sans-serif;letter-spacing:.5px;color:#fff;background:#c62828}
 .lres.ok .lst{background:#2e7d32}
 .lres .lmot{text-align:left;color:#c62828;font-weight:600;margin:6px 0 10px;padding-left:20px}
+.areq.off .t{color:#8a8f98;text-decoration:line-through}
+.actinfo{font-size:14px;line-height:1.6}
