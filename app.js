@@ -9,7 +9,7 @@ const SECS = [
 const ITEMS = SECS.flatMap(s => s.items);
 const ITEM_NAME = Object.fromEntries(ITEMS);
 const RATES = ['B', 'R', 'M', 'N/A'];
-const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios', 'Mitigaciones', 'AccEmpresas', 'AccItems', 'AccDocs'];
+const TABLES = ['Inspecciones', 'Hallazgos', 'Seguimiento', 'Usuarios', 'Sitios', 'Mitigaciones', 'AccEmpresas', 'AccItems', 'AccDocs', 'AccEntradas'];
 const PLANTAS = ['Solem 1', 'Solem 2'];
 const TIEMPOS = [1, 3, 7, 15, 30];
 // Clasificación y plazos del procedimiento (6.4 y 6.5)
@@ -51,7 +51,7 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('epp-solem', 5);
+      const r = indexedDB.open('epp-solem', 6);
       r.onupgradeneeded = () => {
         const d = r.result, mk = (n, k) => { if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: k }); };
         TABLES.forEach(t => mk(t, 'id')); mk('outbox', 'k'); mk('photos', 'id'); mk('meta', 'k'); mk('AccFotos', 'id');
@@ -76,7 +76,7 @@ const DB = {
 };
 
 /* ---------------- estado ---------------- */
-const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], AccEmpresas: [], AccItems: [], AccDocs: [], photos: {}, fotos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
+const S = { Inspecciones: [], Hallazgos: [], Seguimiento: [], Usuarios: [], Sitios: [], Mitigaciones: [], AccEmpresas: [], AccItems: [], AccDocs: [], AccEntradas: [], photos: {}, fotos: {}, pending: 0, me: null, pin: null, lastSync: null, syncing: false, syncErr: '', view: 'inicio', hFilter: 'pend', editId: null };
 const live = t => S[t].filter(r => r.eliminado !== 'TRUE');
 const isCoord = () => S.me && S.me.rol === 'coordinador';
 
@@ -91,7 +91,7 @@ async function loadLocal() {
 const freshR = (t, r) => S[t].find(x => x.id === r.id) || r;
 async function save(t, rec, { silent } = {}) {
   if (isVis()) { bloqueoVisita(); throw new Error('visitante'); }
-  if (isLector()) { toast('El usuario Lector QR solo consulta; no puede modificar nada', true); throw new Error('lector'); }
+  if (isLector() && t !== 'AccEntradas') { toast('El usuario Lector QR solo consulta; no puede modificar nada', true); throw new Error('lector'); }
   const prev = S[t].find(r => r.id === rec.id), k = t + ':' + rec.id;
   const ob = await DB.get('outbox', k);
   let f = null; // null = registro completo (nuevo)
@@ -236,10 +236,11 @@ function logout() { S.me = null; S.pin = null; ls.del('epp_me'); render(); }
 const MODS = { lector: '📷 Lector QR de acceso', acc: '🪪 Documentación de acceso', epp: '🦺 Inspección de EPP', sitio: '🏗️ Inspección de sitio de trabajo', obs: '👁️ Observación HSE', mrc: '⛔ Mitigación de riesgos críticos', firmas: '✍️ Firmas del Responsable de planta' };
 function navItems(mod = S.mod) {
   if (!MODS[mod]) return [];
-  if (mod === 'lector') return isVis() ? [] : [['escanear', 'Escanear QR'], ['consulta', 'Consulta']];
+  if (isSupCt() && (mod === 'acc' || mod === 'lector')) return [];
+  if (mod === 'lector') return [['escanear', 'Escanear QR'], ['entradas', 'Entradas y salidas'], ['consulta', 'Consulta']];
   if (isLector()) return [];   // el Lector QR (caseta) solo escanea y consulta
   if (mod === 'firmas') return isRP() ? [['pendientes', 'Pendientes de firma'], ['firmados', 'Firmados'], ['mifirma', 'Mi firma']] : [];
-  if (mod === 'acc') { if (isVis()) return []; const a = [['empresas', 'Empresas'], ['revisar', `Por revisar`], ['consulta', 'Consulta de acceso']]; if (isCoord()) a.push(['usuarios', 'Usuarios']); return a; }
+  if (mod === 'acc') { if (isVis()) return [['empresas', 'Empresas'], ['consulta', 'Consulta de acceso']]; const a = [['empresas', 'Empresas'], ['revisar', `Por revisar`], ['consulta', 'Consulta de acceso']]; if (isCoord()) a.push(['usuarios', 'Usuarios']); return a; }
   const n = mod === 'obs' ? [['nuevaobs', 'Nueva observación'], ['hallazgos', 'Observaciones']]
     : mod === 'mrc' ? [['nuevamrc', 'Nueva mitigación'], ['mitigaciones', 'Mitigaciones']]
       : [[mod === 'epp' ? 'nueva' : 'captura', 'Nueva inspección'], ['hallazgos', 'Hallazgos'], ['historial', 'Historial']];
@@ -257,6 +258,7 @@ function render() {
   status();
   if (!S.me) return renderLogin();
   if (isLector() && !/^#lector\//.test(location.hash)) { history.replaceState(null, '', '#lector/escanear'); }
+  if (isSupCt() && /^#(acc|lector)\//.test(location.hash)) { history.replaceState(null, '', '#inicio'); }
   if (S.lectorStream && !/^#lector\/escanear/.test(location.hash)) lectorStop();
   const [m, v] = (location.hash || '#inicio').slice(1).split('/');
   S.mod = MODS[m] ? m : null;
@@ -270,7 +272,7 @@ function render() {
   $('#who').innerHTML = `${esc(S.me.nombre)} · ${ROLES[S.me.rol] || 'Supervisor'} <button class="lnk" id="logout">Cambiar usuario</button>`;
   $('#logout').onclick = logout;
   document.body.dataset.view = S.view;
-  const fn = ({ escanear: renderLector, empresas: renderAccEmpresas, revisar: renderAccRevisar, consulta: renderAccConsulta, inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
+  const fn = ({ escanear: renderLector, entradas: renderEntradas, empresas: renderAccEmpresas, revisar: renderAccRevisar, consulta: renderAccConsulta, inicio: renderInicio, nueva: renderForm, captura: renderSitio, nuevaobs: renderObs, nuevamrc: renderMrc, mitigaciones: renderMitigaciones, pendientes: () => renderFirmas(false), firmados: () => renderFirmas(true), mifirma: renderMiFirma, hallazgos: renderHallazgos, historial: renderHistorial, reportes: renderReportes, usuarios: renderUsuarios })[S.view];
   try { fn(); }
   catch (e) {
     console.error(e);
@@ -1415,11 +1417,13 @@ function renderReportesSitio() {
 const isRP = () => S.me && S.me.rol === 'responsable';
 const isVis = () => S.me && S.me.rol === 'visitante';
 const isLector = () => S.me && S.me.rol === 'lector';
+const isSupCt = () => S.me && S.me.rol === 'supcontratista';   // supervisor de contratista: solo Supervisión HSE
+const canRegAcceso = () => !!S.me && !isVis() && !isSupCt();     // registra entradas y salidas con el lector QR
 const canView = () => isCoord() || isRP() || isVis();      // consultar informes y reportes
 const canGPS = () => isCoord() || isRP();                  // la ubicación GPS no se muestra a visitantes
 const soloLectura = () => isRP() || isVis();
 function bloqueoVisita() { if (!isVis()) return false; toast('Usuario visitante: puedes recorrer la app, pero no se guarda nada.', true); return true; }
-const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor', responsable: 'Responsable de planta', visitante: 'Visitante (solo consulta)', lector: 'Lector QR (caseta)' };
+const ROLES = { coordinador: 'Coordinador', supervisor: 'Supervisor Grupo Ortiz', supcontratista: 'Supervisor de contratista', responsable: 'Responsable de planta', visitante: 'Visitante (solo consulta)', lector: 'Lector QR (caseta)' };
 const RP_CARGO = 'Responsable de Operación y Mantenimiento · PSFV Solem 1 y Solem 2';
 const rpNombre = () => (live('Usuarios').find(u => u.rol === 'responsable' && u.activo !== 'No') || {}).nombre || 'Ing. Leonardo Guzmán';
 const fmtDT = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : `${fmtD(ymd(d))} ${hm(d)}`; };
@@ -1507,15 +1511,18 @@ function renderInicio() {
     ${isRP() ? `<a class="pcard sign" href="#firmas/pendientes"><span class="pic">✍️</span><b>Documentos por firmar: ${pend}</b><span>Revisa y firma de enterado las inspecciones, observaciones y mitigaciones.</span>${S.me.firma ? '' : '<small><em>Primero registra tu firma en "Mi firma"</em></small>'}</a>` : ''}
     <div class="gsearch"><span class="gico">🔎</span><input id="gq" type="search" autocomplete="off" placeholder="Buscar trabajador o empresa en todos los registros…" value="${esc(S.gq || '')}"><button class="lnk" id="gqx" ${S.gq ? '' : 'hidden'}>Limpiar</button></div>
     <div id="gres"></div>
-    <h2>¿Qué vas a registrar?</h2>
+    <h2 class="isec">🦺 Supervisión HSE</h2>
     <div class="pick">
       ${card('#epp/nueva', '🦺', 'Inspección de EPP', 'Equipo de protección personal y herramientas del trabajador', `${live('Inspecciones').filter(r => r.fecha === hoy).length} hoy · ${st('epp')}`, draft('epp_draft'))}
       ${card('#sitio/captura', '🏗️', 'Inspección de sitio de trabajo', 'Permiso de trabajo, condiciones y actos inseguros, LOTO, comunicación…', `${live('Sitios').filter(r => r.fecha === hoy).length} hoy · ${st('sitio')}`, draft('epp_draft_sitio'))}
       ${card('#obs/nuevaobs', '👁️', 'Observación HSE', 'Riesgos no significativos · incluye todos los hallazgos de EPP y sitios', `${st('obs').replace('hallazgos abiertos', 'abiertas')}`, draft('epp_draft_obs'))}
-      ${isVis() ? '' : (() => { const emps = live('AccEmpresas'), docs = live('AccDocs'); let aut = 0, tot = 0; live('AccItems').forEach(i => { const e = emps.find(x => x.id === i.empresa_id); if (!e || i.tipo !== 'personal') return; tot++; if (accItemStatus(docs, e, i).autorizado) aut++; }); const rv = accPendientes().length; return card('#acc/' + (canRev() ? 'empresas' : 'consulta'), '🪪', 'Documentación de acceso', 'Cumplimiento de documentos del personal, empresas, vehículos y maquinaria · ligas para contratistas', `${emps.length} empresa(s) · personal autorizado: <b>${aut}</b> de ${tot}${rv && canRev() ? ` · <em>${rv} por revisar</em>` : ''}`, false); })()}
-      ${isVis() ? '' : card('#lector/escanear', '📷', 'Lector QR de acceso', 'Escanea el QR de una persona o vehículo: muestra su foto y si está autorizado · funciona sin internet', `${live('AccItems').filter(i => accEmp(i.empresa_id)).length} registrados en este teléfono`, false)}
       ${card('#mrc/nuevamrc', '⛔', 'Mitigación de riesgos críticos', 'Riesgos significativos · control inmediato y reanudación verificada', `<b>${mrcOpen}</b> abierta(s)`, draft('epp_draft_mrc'))}
     </div>
+    ${isSupCt() ? '' : `<h2 class="isec">🔐 Control de acceso</h2>
+    <div class="pick">
+      ${(() => { const emps = live('AccEmpresas'), docs = live('AccDocs'); let aut = 0, tot = 0; live('AccItems').forEach(i => { const e = emps.find(x => x.id === i.empresa_id); if (!e || i.tipo !== 'personal') return; tot++; if (accItemStatus(docs, e, i).autorizado) aut++; }); const rv = accPendientes().length; return card('#acc/' + (canRev() || isVis() ? 'empresas' : 'consulta'), '🪪', 'Documentación de acceso', 'Cumplimiento de documentos del personal, empresas, vehículos y maquinaria · ligas para contratistas', `${emps.length} empresa(s) · personal autorizado: <b>${aut}</b> de ${tot}${rv && canRev() ? ` · <em>${rv} por revisar</em>` : ''}`, false); })()}
+      ${card('#lector/escanear', '📷', 'Lector QR de acceso', 'Escanea el QR de una persona o vehículo: muestra su foto y si está autorizado · funciona sin internet', `${live('AccItems').filter(i => accEmp(i.empresa_id)).length} registrados · hoy: <b>${live('AccEntradas').filter(x => ymd(new Date(x.entrada)) === hoy).length}</b> entrada(s), ${live('AccEntradas').filter(x => !x.salida && ymd(new Date(x.entrada)) === hoy).length} en planta`, false)}
+    </div>`}
     ${isCoord() && pend ? `<p class="mut sm" style="margin-top:14px">${pend} documento(s) pendientes de firma del Responsable de planta.</p>` : ''}
   </section>`;
   const q = $('#gq');
@@ -2149,7 +2156,7 @@ function accItemHtml(e, it) {
     ${persona ? (st.autorizado ? '<span class="pill pB">Autorizado</span>' : '<span class="pill pM">No autorizado</span>') : accPill(g.s)}</summary>
     <div class="abody">${accReqRows(e, it, it.tipo)}
       ${!st.autorizado && persona ? `<p class="sm red">Falta para autorizar: ${st.motivos.map(esc).join(' · ')}</p>` : ''}
-      ${g.s === 'Completo' ? `<div class="row wrap"><button class="btn sm pri" data-qr="${esc(it.id)}">QR de acceso</button><span class="mut sm">Documentación completa: descarga el QR para el lector de caseta.</span></div>` : ''}
+      ${g.s === 'Completo' && !isVis() ? `<div class="row wrap"><button class="btn sm pri" data-qr="${esc(it.id)}">QR de acceso</button><span class="mut sm">Documentación completa: descarga el QR para el lector de caseta.</span></div>` : ''}
       ${canRev() ? `<div class="row wrap">${it.tipo === 'personal' ? `<button class="btn sm" data-ind="${esc(it.id)}">${it.induccion ? 'Cambiar fecha de inducción' : 'Registrar inducción'}</button>` : ''}<button class="btn sm" data-ied="${esc(it.id)}">Editar datos</button><button class="btn sm danger" data-idel="${esc(it.id)}">Quitar</button></div>` : ''}
     </div></details>`;
 }
@@ -2404,6 +2411,14 @@ function lectorResultado(x, directo) {
   if (it && !why) { e = accEmp(it.empresa_id); if (!e) why = 'La empresa fue dada de baja'; else st = accItemStatus(live('AccDocs'), e, it); }
   const ok = !why && st && st.autorizado, motivos = why ? [why] : (st ? st.motivos : []);
   const foto = it && S.fotos[it.id];
+  // Entrada a planta: se registra al escanear un QR AUTORIZADO (funciona sin internet; se sincroniza después)
+  let accTxt = '', abierta = null;
+  if (it) abierta = live('AccEntradas').filter(x => x.item_id === it.id && !x.salida && ymd(new Date(x.entrada)) === today()).sort((a, b) => b.entrada.localeCompare(a.entrada))[0] || null;
+  if (ok && !directo && canRegAcceso()) {
+    if (abierta) accTxt = `Ya tiene entrada registrada hoy a las <b>${hm(new Date(abierta.entrada))}</b>`;
+    else { abierta = { id: uid('AX'), item_id: it.id, empresa_id: e.id, nombre: it.nombre, puesto: it.detalle || '', empresa: e.nombre, tipo: ACC_TIPO1[it.tipo] || it.tipo, entrada: new Date().toISOString(), salida: '', registro_por: S.me.nombre, salida_por: '', eliminado: '' };
+      save('AccEntradas', abierta, { silent: true }).then(() => queueSync(500)).catch(() => { }); accTxt = `✔ Entrada registrada a las <b>${hm(new Date(abierta.entrada))}</b>`; }
+  } else if (abierta) accTxt = `En planta desde las <b>${hm(new Date(abierta.entrada))}</b>`;
   try { navigator.vibrate && navigator.vibrate(ok ? 120 : [120, 90, 120, 90, 120]); } catch (z) { }
   const old = $('#lres'); if (old) old.remove();
   const ov = document.createElement('div'); ov.id = 'lres'; ov.className = 'lres ' + (ok ? 'ok' : 'no');
@@ -2412,12 +2427,67 @@ function lectorResultado(x, directo) {
     ${it ? `<h2>${esc(it.nombre)}</h2><p class="mut">${esc([ACC_TIPO1[it.tipo], it.detalle].filter(Boolean).join(' · '))}</p>${e ? `<p><b>${esc(e.nombre)}</b></p>` : ''}` : ''}
     <div class="lst">${ok ? 'AUTORIZADO' : 'NO AUTORIZADO'}</div>
     ${!ok && motivos.length ? `<ul class="lmot">${motivos.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
+    ${accTxt ? `<p class="lacc">${accTxt}</p>` : ''}
     <p class="mut sm">Verificado ${fmtD(today())} ${hm(new Date())} · información del teléfono al ${S.lastSync ? fmtDT(S.lastSync) : '—'}</p>
-    <div class="row wrap" style="justify-content:center">${directo ? '' : '<button class="btn pri" id="lOtro">Escanear otro</button>'}<button class="btn" id="lCerrar">Cerrar</button></div></div>`;
+    <div class="row wrap" style="justify-content:center">${directo ? '' : '<button class="btn pri" id="lOtro">Escanear otro</button>'}${abierta && canRegAcceso() ? '<button class="btn" id="lSalida">Registrar salida</button>' : ''}<button class="btn" id="lCerrar">Cerrar</button></div></div>`;
   document.body.appendChild(ov); document.body.classList.add('noscroll');
   const close = () => { ov.remove(); document.body.classList.remove('noscroll'); };
   $('#lCerrar').onclick = close;
+  if ($('#lSalida')) $('#lSalida').onclick = async () => { await accSalida(abierta.id); close(); };
   if ($('#lOtro')) $('#lOtro').onclick = () => { close(); lectorStart(); };
+}
+
+/* ---- Entradas y salidas de planta ---- */
+async function accSalida(id) {
+  const x = freshR('AccEntradas', { id }); if (!x || x.salida) return;
+  await save('AccEntradas', { ...x, salida: new Date().toISOString(), salida_por: S.me.nombre }, { silent: true });
+  toast(`Salida registrada: ${x.nombre} · ${hm(new Date())}`); queueSync(500); if (S.mod === 'lector') render();
+}
+// Periodo: día, semana (lunes a domingo) o mes que contiene la fecha
+function accPeriodo(per, f) {
+  let d = f, h;
+  if (per === 'semana') { const [y, m, dd] = f.split('-').map(Number), w = (new Date(y, m - 1, dd).getDay() + 6) % 7; d = addDays(f, -w); h = addDays(d, 7); }
+  else if (per === 'mes') { d = f.slice(0, 8) + '01'; const [y, m] = f.split('-').map(Number); h = ymd(new Date(y, m, 1)); }
+  else h = addDays(f, 1);
+  const iso = s => { const [y, m, dd] = s.split('-').map(Number); return new Date(y, m - 1, dd).toISOString(); };
+  return { d, h, desde: iso(d), hasta: iso(h), txt: per === 'dia' ? fmtD(d) : `${fmtD(d)} al ${fmtD(addDays(h, -1))}` };
+}
+function renderEntradas() {
+  S.entPer = S.entPer || 'dia'; S.entF = S.entF || today();
+  const P = accPeriodo(S.entPer, S.entF), q = norm(S.entQ || '');
+  const rows = live('AccEntradas').filter(x => x.entrada >= P.desde && x.entrada < P.hasta && (!q || norm([x.nombre, x.puesto, x.empresa].join(' ')).includes(q))).sort((a, b) => b.entrada.localeCompare(a.entrada));
+  const dentro = rows.filter(x => !x.salida).length, reg = canRegAcceso(), varios = S.entPer !== 'dia';
+  const t = iso => { const d = new Date(iso); return varios ? `${fmtD(ymd(d))} ${hm(d)}` : hm(d); };
+  $('#main').innerHTML = `<section class="view wide">
+    <div class="row wrap entbar"><div class="seg">${[['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes']].map(([k, l]) => `<button class="${S.entPer === k ? 'on' : ''}" data-per="${k}">${l}</button>`).join('')}</div>
+      <input type="date" id="entF" value="${S.entF}"><input class="search" id="entQ" placeholder="Buscar nombre, puesto o empresa…" value="${esc(S.entQ || '')}" style="flex:1;min-width:180px;margin:0">
+      ${isCoord() ? '<button class="btn pri" id="entDl">⬇ Descargar lista</button>' : ''}</div>
+    <p class="sm"><b>${P.txt}</b> · entradas: <b>${rows.length}</b> · en planta ahora: <b>${dentro}</b></p>
+    ${rows.length ? `<div class="tbl scroll"><table class="ent"><thead><tr><th>Nombre</th><th>Puesto</th><th>Empresa</th><th>Entrada</th><th>Salida</th></tr></thead><tbody>
+      ${rows.map(x => `<tr class="${x.salida ? '' : 'dentro'}"><td class="en"><b>${esc(x.nombre)}</b>${x.tipo && x.tipo !== 'Persona' ? ` <span class="mut sm">(${esc(x.tipo)})</span>` : ''}</td><td class="ep">${esc(x.puesto || '—')}</td><td class="ee">${esc(x.empresa)}</td><td class="nowrap ei" data-l="Entrada">${t(x.entrada)}</td>
+        <td class="nowrap eo" data-l="Salida">${x.salida ? t(x.salida) : reg ? `<button class="btn sm pri" data-sal="${esc(x.id)}">Registrar salida</button>` : '<span class="pill pV">En planta</span>'}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="mut">No hay entradas registradas en este periodo.</p>'}
+    <p class="mut sm">Las entradas se registran al escanear un QR con resultado AUTORIZADO. En este teléfono se guardan los últimos 45 días${isCoord() ? '; la descarga trae la lista completa desde el servidor' : ''}.</p>
+  </section>`;
+  $$('[data-per]').forEach(b => b.onclick = () => { S.entPer = b.dataset.per; render(); });
+  $('#entF').onchange = ev => { S.entF = ev.target.value || today(); render(); };
+  $('#entQ').oninput = ev => { S.entQ = ev.target.value; clearTimeout(S.entT); S.entT = setTimeout(() => { render(); const i = $('#entQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); };
+  $$('[data-sal]').forEach(b => b.onclick = () => accSalida(b.dataset.sal));
+  if ($('#entDl')) $('#entDl').onclick = () => accDescargarEntradas(P);
+}
+async function accDescargarEntradas(P) {
+  let rows = null;
+  if (navigator.onLine) { try { const r = await api('POST', { action: 'accEntradas', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, desde: P.desde, hasta: P.hasta }); if (r.ok) rows = r.rows; } catch (e) { } }
+  if (!rows) { rows = live('AccEntradas').filter(x => x.entrada >= P.desde && x.entrada < P.hasta); toast('Sin conexión: se descarga lo guardado en este teléfono'); }
+  rows = rows.filter(x => x.eliminado !== 'TRUE').sort((a, b) => a.entrada.localeCompare(b.entrada));
+  const f = iso => { if (!iso) return ['', '']; const d = new Date(iso); return [fmtD(ymd(d)), hm(d)]; };
+  const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const out = [['Fecha', 'Hora de entrada', 'Fecha de salida', 'Hora de salida', 'Nombre', 'Puesto / detalle', 'Empresa', 'Tipo', 'Registró entrada', 'Registró salida']]
+    .concat(rows.map(x => { const [fe, he] = f(x.entrada), [fs, hs] = f(x.salida); return [fe, he, fs, hs || 'En planta / sin salida registrada', x.nombre, x.puesto, x.empresa, x.tipo, x.registro_por, x.salida_por]; }));
+  const csv = '\ufeff' + out.map(r => r.map(cell).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `Accesos PSFV Solem ${P.d}${P.d === addDays(P.h, -1) ? '' : ' al ' + addDays(P.h, -1)}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  toast(`Lista descargada: ${rows.length} registro(s)`);
 }
 
 /* ---------------- usuarios (coordinador) ---------------- */
@@ -2426,9 +2496,9 @@ function renderUsuarios() {
   $('#main').innerHTML = `<section class="view">
     <h2>Usuarios de la app</h2>
     <p class="mut">Cada persona entra eligiendo su nombre y escribiendo su PIN. El coordinador es el único que cierra hallazgos y edita o elimina registros. El <b>Responsable de planta</b> consulta todo, ve reportes y firma de enterado cada documento.</p>
-    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor</option><option value="responsable">Responsable de planta (firma documentos)</option><option value="visitante">Visitante (solo consulta, no guarda nada)</option><option value="lector">Lector QR (caseta: solo escanea y consulta el acceso)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
+    <div class="adduser"><input id="uNew" placeholder="Nombre (ej. Ing. Leonardo Guzmán)"><select id="uRol"><option value="supervisor">Supervisor Grupo Ortiz</option><option value="supcontratista">Supervisor de contratista (solo Supervisión HSE)</option><option value="responsable">Responsable de planta (firma documentos)</option><option value="visitante">Visitante (solo consulta, no guarda nada)</option><option value="lector">Lector QR (caseta: solo escanea y consulta el acceso)</option></select><input id="uPin" class="pinin" inputmode="numeric" maxlength="8" placeholder="PIN (4-8 dígitos)"><button class="btn pri" id="uAdd">Agregar usuario</button></div>
     <ul class="ulist2">${us.map(u => `<li><div><b>${esc(u.nombre)}</b><span class="mut sm"> · ${ROLES[u.rol] || 'Supervisor'}${u.rol === 'responsable' ? (u.firma ? ' · firma registrada' : ' · <span class="red">sin firma registrada</span>') : ''}${u.activo === 'No' ? ' · inactivo' : ''}</span></div>
-      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button>${u.rol === 'supervisor' || u.rol === 'responsable' ? `<button class="btn sm ${u.rev_docs === 'Sí' ? 'ok' : ''}" data-rev="${esc(u.id)}" title="Puede aceptar o rechazar documentos de acceso">${u.rev_docs === 'Sí' ? '✔ Revisa documentos' : 'Revisa documentos: No'}</button>` : ''}<button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
+      <div class="row">${u.rol === 'coordinador' ? (u.id === S.me.id ? '<button class="btn sm" data-pin="1">Cambiar mi PIN</button>' : '') : `<span class="sm ${u.pin_hash ? 'mut' : 'red'}">${u.pin_hash ? 'Con PIN' : 'Sin PIN'}</span><button class="btn sm" data-setpin="${esc(u.id)}">${u.pin_hash ? 'Cambiar PIN' : 'Asignar PIN'}</button>${u.rol === 'supervisor' || u.rol === 'responsable' ? `<button class="btn sm ${u.rev_docs === 'Sí' ? 'ok' : ''}" data-rev="${esc(u.id)}" title="Puede aceptar o rechazar documentos de acceso">${u.rev_docs === 'Sí' ? '✔ Revisa documentos' : 'Revisa documentos: No'}</button>` : ''}<select class="sm rolsel" data-rol="${esc(u.id)}" title="Cambiar el puesto / rol">${['supervisor', 'supcontratista', 'responsable', 'visitante', 'lector'].map(r => `<option value="${r}" ${u.rol === r ? 'selected' : ''}>${ROLES[r]}</option>`).join('')}</select><button class="btn sm" data-tog="${esc(u.id)}">${u.activo === 'No' ? 'Activar' : 'Desactivar'}</button><button class="btn sm danger" data-del="${esc(u.id)}">Eliminar</button>`}</div></li>`).join('')}</ul>
   </section>`;
   $('#uAdd').onclick = async () => {
     const n = $('#uNew').value.trim(), pin = $('#uPin').value.trim(); if (!n) return toast('Escribe el nombre', true);
@@ -2437,6 +2507,7 @@ function renderUsuarios() {
     const id = uid('U'), rol = $('#uRol').value;
     await save('Usuarios', { id, nombre: n, rol, activo: 'Sí', pin_hash: await pinHash(id, pin), firma: '', eliminado: '' }); toast(`${ROLES[rol]} agregado. Su PIN es ${pin}: compártelo solo con esa persona.`);
   };
+  $$('[data-rol]').forEach(sel => sel.onchange = async () => { const u = freshR('Usuarios', { id: sel.dataset.rol }); await save('Usuarios', { ...u, rol: sel.value, ...(['supervisor', 'responsable'].includes(sel.value) ? {} : { rev_docs: '' }) }, { silent: true }); toast(`${u.nombre}: ahora es ${ROLES[sel.value]}`); render(); queueSync(300); });
   $$('[data-setpin]').forEach(b => b.onclick = () => {
     const u = S.Usuarios.find(x => x.id === b.dataset.setpin);
     formModal('PIN de ' + esc(u.nombre), [{ k: 'p1', label: 'Nuevo PIN (4 a 8 dígitos)', type: 'tel', req: true }], async v => {
