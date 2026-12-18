@@ -2173,6 +2173,7 @@ function accReqRows(e, it, grupo) {
         ${d && rev && d.estado !== 'Aprobado' ? `<button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button>` : ''}
         ${d && rev && d.estado !== 'Rechazado' ? `<button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}
         ${!it && isCoord() ? `<button class="btn sm" data-off="${esc(key)}" title="La empresa ya no tendrá que entregar este documento">Deshabilitar</button>` : ''}
+        ${rev && r.foto ? `<button class="btn sm pri" data-cam="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}">📷 Tomar foto</button>` : ''}
         ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden accept="${r.foto ? 'image/*' : 'application/pdf,image/*'}" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
   }).join('');
 }
@@ -2183,6 +2184,12 @@ function bindAccRows(e) {
   $$('[data-dno]').forEach(b => b.onclick = () => accRechazar(b.dataset.dno));
   $$('[data-qr]').forEach(b => b.onclick = () => accQrModal(b.dataset.qr));
   $$('[data-up]').forEach(inp => inp.onchange = () => { if (inp.files[0]) accSubir(inp.dataset.ue, inp.dataset.ui, inp.dataset.up, inp.files[0]); });
+  // Fotografía tomada en el momento con la cámara (teléfono o cámara de la PC)
+  $$('[data-cam]').forEach(b => b.onclick = async () => {
+    let c = await cameraModal(); if (c === 'cancel') return; if (!c) c = await cameraInputFallback(); if (!c || c === 'cancel') return;
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+    accSubir(b.dataset.ue, b.dataset.ui, b.dataset.cam, new File([blob], 'foto_' + today() + '.jpg', { type: 'image/jpeg' }));
+  });
   $$('[data-ind]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.ind }); formModal('Inducción de planta', [{ k: 'f', label: 'Fecha en que asistió a la inducción (y se anotó en el listado de asistencia) · vigencia: 12 meses', type: 'date', v: it.induccion || today(), req: true }], async v => { await save('AccItems', { ...it, induccion: v.f, induccion_por: S.me.nombre }, { silent: true }); toast('Inducción registrada'); }, 'Guardar'); });
   $$('[data-ied]').forEach(b => b.onclick = () => accItemForm(e, freshR('AccItems', { id: b.dataset.ied })));
   $$('[data-idel]').forEach(b => b.onclick = () => { const it = freshR('AccItems', { id: b.dataset.idel }); confirmBox(`¿Quitar a "${it.nombre}" de ${e.nombre}?`, 'Quitar', async () => { await save('AccItems', { ...it, eliminado: 'TRUE' }); }); });
