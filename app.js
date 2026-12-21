@@ -2422,27 +2422,34 @@ function lectorResultado(x, directo) {
     }
   }
   if (it && !why) { e = accEmp(it.empresa_id); if (!e) why = 'La empresa fue dada de baja'; else st = accItemStatus(live('AccDocs'), e, it); }
-  const ok = !why && st && st.autorizado, motivos = why ? [why] : (st ? st.motivos : []);
+  const ok = !why && st && st.autorizado, motivos = why ? [why] : (st ? [...st.motivos] : []);
   const foto = it && S.fotos[it.id];
   // Entrada a planta: se registra al escanear un QR AUTORIZADO (funciona sin internet; se sincroniza después)
-  let accTxt = '', abierta = null;
-  if (it) abierta = live('AccEntradas').filter(x => x.item_id === it.id && !x.salida && ymd(new Date(x.entrada)) === today()).sort((a, b) => b.entrada.localeCompare(a.entrada))[0] || null;
+  // Entrada abierta: entró en las últimas 24 h y no tiene salida (cubre turnos nocturnos)
+  let accTxt = '', abierta = null, dup = false;
+  if (it) abierta = live('AccEntradas').filter(x => x.item_id === it.id && !x.salida && Date.now() - new Date(x.entrada).getTime() < 864e5).sort((a, b) => b.entrada.localeCompare(a.entrada))[0] || null;
   if (ok && !directo && canRegAcceso()) {
-    if (abierta) accTxt = `Ya tiene entrada registrada hoy a las <b>${hm(new Date(abierta.entrada))}</b>`;
-    else { abierta = { id: uid('AX'), item_id: it.id, empresa_id: e.id, nombre: it.nombre, puesto: it.detalle || '', empresa: e.nombre, tipo: ACC_TIPO1[it.tipo] || it.tipo, entrada: new Date().toISOString(), salida: '', registro_por: S.me.nombre, salida_por: '', eliminado: '' };
+    if (abierta) {
+      // Un mismo QR no puede ingresar dos veces sin registrar antes su salida (evita que se use para dos personas)
+      dup = true;
+      const f = new Date(abierta.entrada), cuando = (ymd(f) === today() ? 'hoy' : fmtD(ymd(f))) + ' a las ' + hm(f);
+      motivos.push(`Este QR ya registró una entrada ${cuando} y no tiene salida.`, 'Compara a la persona con la fotografía. Si es quien va saliendo, registra primero su salida.');
+      accTxt = `En planta desde ${cuando}${abierta.registro_por ? ' · registró ' + esc(abierta.registro_por) : ''}`;
+    } else { abierta = { id: uid('AX'), item_id: it.id, empresa_id: e.id, nombre: it.nombre, puesto: it.detalle || '', empresa: e.nombre, tipo: ACC_TIPO1[it.tipo] || it.tipo, entrada: new Date().toISOString(), salida: '', registro_por: S.me.nombre, salida_por: '', eliminado: '' };
       save('AccEntradas', abierta, { silent: true }).then(() => queueSync(500)).catch(() => { }); accTxt = `✔ Entrada registrada a las <b>${hm(new Date(abierta.entrada))}</b>`; }
   } else if (abierta) accTxt = `En planta desde las <b>${hm(new Date(abierta.entrada))}</b>`;
-  try { navigator.vibrate && navigator.vibrate(ok ? 120 : [120, 90, 120, 90, 120]); } catch (z) { }
+  const pasa = ok && !dup;
+  try { navigator.vibrate && navigator.vibrate(pasa ? 120 : [120, 90, 120, 90, 120]); } catch (z) { }
   const old = $('#lres'); if (old) old.remove();
-  const ov = document.createElement('div'); ov.id = 'lres'; ov.className = 'lres ' + (ok ? 'ok' : 'no');
+  const ov = document.createElement('div'); ov.id = 'lres'; ov.className = 'lres ' + (pasa ? 'ok' : 'no');
   ov.innerHTML = `<div class="lcard">
     <div class="lphoto">${foto ? `<img src="${foto}" alt="Fotografía">` : '<div class="nofoto">Sin fotografía</div>'}</div>
     ${it ? `<h2>${esc(it.nombre)}</h2><p class="mut">${esc([ACC_TIPO1[it.tipo], it.detalle].filter(Boolean).join(' · '))}</p>${e ? `<p><b>${esc(e.nombre)}</b></p>` : ''}` : ''}
-    <div class="lst">${ok ? 'AUTORIZADO' : 'NO AUTORIZADO'}</div>
-    ${!ok && motivos.length ? `<ul class="lmot">${motivos.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
+    <div class="lst">${pasa ? 'AUTORIZADO' : dup ? 'YA INGRESÓ · NO PERMITIR' : 'NO AUTORIZADO'}</div>
+    ${!pasa && motivos.length ? `<ul class="lmot">${motivos.map(m => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
     ${accTxt ? `<p class="lacc">${accTxt}</p>` : ''}
     <p class="mut sm">Verificado ${fmtD(today())} ${hm(new Date())} · información del teléfono al ${S.lastSync ? fmtDT(S.lastSync) : '—'}</p>
-    <div class="row wrap" style="justify-content:center">${directo ? '' : '<button class="btn pri" id="lOtro">Escanear otro</button>'}${abierta && canRegAcceso() ? '<button class="btn" id="lSalida">Registrar salida</button>' : ''}<button class="btn" id="lCerrar">Cerrar</button></div></div>`;
+    <div class="row wrap" style="justify-content:center">${directo ? '' : '<button class="btn pri" id="lOtro">Escanear otro</button>'}${abierta && canRegAcceso() ? `<button class="btn${dup ? ' pri' : ''}" id="lSalida">Registrar salida</button>` : ''}<button class="btn" id="lCerrar">Cerrar</button></div></div>`;
   document.body.appendChild(ov); document.body.classList.add('noscroll');
   const close = () => { ov.remove(); document.body.classList.remove('noscroll'); };
   $('#lCerrar').onclick = close;
