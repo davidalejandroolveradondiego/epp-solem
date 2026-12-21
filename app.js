@@ -2076,7 +2076,7 @@ const reqName = (item, req) => { if (!item) { const [g, k] = String(req).split('
 function accClave() { const a = new Uint8Array(24); crypto.getRandomValues(a); return [...a].map(b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join(''); }
 function accEmpStatus(e) {
   const docs = live('AccDocs'), items = live('AccItems').filter(i => i.empresa_id === e.id);
-  const g = e.tipo === 'Propia' ? { s: 'Completo', ok: 0, total: 0, revisar: 0 } : accGroupStatus(docs, e.id, '', 'empresa', null, accOff(e));
+  const g = e.tipo === 'Propia' || !ACC_DOCS_EMPRESA ? { s: 'Completo', ok: 0, total: 0, revisar: 0 } : accGroupStatus(docs, e.id, '', 'empresa', null, accOff(e));
   const pers = items.filter(i => i.tipo === 'personal' || i.tipo === 'visita');
   const aut = pers.filter(i => accItemStatus(docs, e, i).autorizado).length;
   const rev = docs.filter(d => d.empresa_id === e.id && d.estado === 'Por revisar').length;
@@ -2095,7 +2095,7 @@ function renderAccEmpresas() {
     ${list.length ? `<div class="acards">${list.map(e => { const st = accEmpStatus(e); return `<button class="acard" data-emp="${esc(e.id)}">
       <div class="hrow"><b>${esc(e.nombre)}</b>${e.tipo === 'Propia' ? '<span class="tag">Personal propio</span>' : accPill(st.g.s)}</div>
       ${e.tipo !== 'Propia' && (e.actividades || e.fecha_inicio) ? `<div class="sm">${esc(e.actividades || '')}${e.fecha_inicio ? ` · inicio <b>${fmtD(e.fecha_inicio)}</b>` : ''}</div>` : ''}
-      <div class="mut sm">${e.tipo === 'Propia' ? '' : `Documentación de empresa: ${st.g.ok}/${st.g.total} · `}Personal autorizado: <b>${st.aut}</b> de ${st.pers}${st.veh ? ` · ${st.veh} vehículo(s)` : ''}${st.maq ? ` · ${st.maq} maquinaria` : ''}</div>
+      <div class="mut sm">${e.tipo === 'Propia' || !ACC_DOCS_EMPRESA ? '' : `Documentación de empresa: ${st.g.ok}/${st.g.total} · `}Personal autorizado: <b>${st.aut}</b> de ${st.pers}${st.veh ? ` · ${st.veh} vehículo(s)` : ''}${st.maq ? ` · ${st.maq} maquinaria` : ''}</div>
       ${st.rev ? `<div class="sm"><span class="pill pV">${st.rev} por revisar</span></div>` : ''}${e.liga_activa === 'No' ? '<div class="sm red">Liga desactivada</div>' : ''}</button>`; }).join('')}</div>`
       : `<p class="empty">${live('AccEmpresas').length ? 'Ninguna empresa coincide.' : 'Aún no hay empresas. Agrega la primera con "Nueva empresa".'}</p>`}
   </section>`;
@@ -2131,7 +2131,7 @@ function renderAccEmpresa(e) {
       <div class="row wrap">${e.liga_activa !== 'No' ? `<button class="btn pri" data-ac="copy">Copiar liga</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/${tel ? '52' + tel.slice(-10) : ''}?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a><a class="btn" href="mailto:${esc(e.correo || '')}?subject=${encodeURIComponent('Documentación de acceso · PSFV Solem')}&body=${encodeURIComponent(msg)}">Enviar por correo</a>` : ''}
         <button class="btn" data-ac="regen">Generar liga nueva</button><button class="btn" data-ac="toggle">${e.liga_activa === 'No' ? 'Activar liga' : 'Desactivar liga'}</button><button class="btn" data-ac="edit">Editar datos</button></div>
       <p class="mut sm">Con la liga, ${esc(e.nombre)} ve solo su propia información y el estado de cada documento (aceptado, rechazado con motivo o en espera de revisión). "Generar liga nueva" anula la anterior.</p></div>` : ''}
-    ${own ? '' : `<div class="sec"><div class="sechd"><h2>Documentación de la empresa</h2>${accPill(st.g.s)}${accOffBtns('empresa')}</div>${accReqRows(e, null, 'empresa')}</div>
+    ${own || !ACC_DOCS_EMPRESA ? '' : `<div class="sec"><div class="sechd"><h2>Documentación de la empresa</h2>${accPill(st.g.s)}${accOffBtns('empresa')}</div>${accReqRows(e, null, 'empresa')}</div>
     <div class="sec"><div class="sechd"><h2>Documentación técnica y aseguramiento de calidad</h2>${accOffBtns('tecnica')}</div>${accReqRows(e, null, 'tecnica')}</div>`}
     ${['personal', 'visita', 'vehiculo', 'maquinaria'].map(t => { const its = items.filter(i => i.tipo === t); return `<div class="sec"><div class="sechd"><h2>${ACC_TIPOS[t]} <span class="mut sm">${its.length}</span></h2>${t === 'personal' && isCoord() ? `<button class="btn sm ${accOff(e).includes('induccion') ? '' : 'ok'}" data-offind="1" title="Requisito de inducción de planta para el personal de esta empresa">${accOff(e).includes('induccion') ? 'Inducción: no requerida' : '✔ Inducción requerida'}</button>` : ''}${rev ? `<button class="btn sm" data-add="${t}">+ Agregar</button>` : ''}</div>
       ${its.length ? its.map(i => accItemHtml(e, i)).join('') : '<p class="mut sm">Sin registros.</p>'}</div>`; }).join('')}

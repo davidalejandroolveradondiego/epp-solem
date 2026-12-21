@@ -55,6 +55,8 @@ var ACC_REQS = {
     { k: 'dc3_op', n: 'DC-3 de manejo de maquinaria pesada del operador', opt: 1 }
   ]
 };
+// Por ahora NO se pide la documentación de la empresa ni la técnica (solo personal, visitas, vehículos y maquinaria). Cambiar a true para activarla.
+var ACC_DOCS_EMPRESA = false;
 var ACC_TIPOS = { personal: 'Personal', visita: 'Visitas', vehiculo: 'Vehículos', maquinaria: 'Maquinaria' };
 var ACC_TIPO1 = { personal: 'Persona', visita: 'Visita', vehiculo: 'Vehículo', maquinaria: 'Maquinaria' };
 
@@ -110,7 +112,7 @@ function accItemStatus(docs, emp, it) {
     if (!it.induccion) motivos.push('Falta la inducción de planta');
     else if (accIndVence(it) < accHoy()) motivos.push('Inducción de planta vencida el ' + accFmt(accIndVence(it)) + ': debe tomarla de nuevo');
   }
-  if (emp.tipo !== 'Propia' && it.tipo === 'personal') {
+  if (ACC_DOCS_EMPRESA && emp.tipo !== 'Propia' && it.tipo === 'personal') {
     var e = accGroupStatus(docs, emp.id, '', 'empresa', null, off);
     if (e.s !== 'Completo') motivos.push('La empresa tiene documentación pendiente');
   }
