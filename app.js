@@ -682,7 +682,7 @@ function renderHallazgos() {
     <div class="chips filt">${H_FILTERS.map(([k, t]) => `<button class="chip ${S.hFilter === k ? 'on' : ''} ${k === 'venc' && cnt.venc ? 'alert' : ''}" data-f="${k}">${t} <span class="n">${cnt[k]}</span></button>`).join('')}</div>
     ${flBar('hall_' + S.mod, all, 'fecha en que se detectó', S.mod === 'obs')}
     <input class="search" id="hq" placeholder="${S.mod === 'sitio' ? 'Buscar por punto, responsable, empresa, folio…' : S.mod === 'obs' ? 'Buscar por peligro, trabajador, empresa, ubicación, folio…' : 'Buscar por equipo, trabajador, folio…'}" value="${esc(S.hQuery || '')}">
-    <p class="mut sm">${list.length} ${S.mod === 'obs' ? 'observación(es)' : 'hallazgo(s)'} en esta lista${S.mod === 'obs' ? ' · aquí aparecen automáticamente los hallazgos de EPP y de sitios de trabajo' : ''}</p>
+    <p class="mut sm zipr">${canView() && list.length ? '<button class="btn sm pri" id="zipAll" style="float:right">⬇ Descargar todos (ZIP)</button>' : ''}${list.length} ${S.mod === 'obs' ? 'observación(es)' : 'hallazgo(s)'} en esta lista${S.mod === 'obs' ? ' · aquí aparecen automáticamente los hallazgos de EPP y de sitios de trabajo' : ''}</p>
     ${list.length ? `<div class="cards">${list.map(h => `<button class="hcard" data-h="${esc(h.id)}">
         ${h.foto ? `<img src="${esc(photoSrc(h.foto))}" alt="" loading="lazy">` : '<div class="noimg">Sin foto</div>'}
         <div class="hc"><div class="hrow"><b>${esc(h.equipo)}</b>${statusPill(h)}</div>
@@ -697,6 +697,7 @@ function renderHallazgos() {
   bindFl('hall_' + S.mod, renderHallazgos);
   $('#hq').oninput = e => { S.hQuery = e.target.value; const p = e.target.selectionStart; renderHallazgos(); const n = $('#hq'); n.focus(); n.setSelectionRange(p, p); };
   $$('[data-h]').forEach(b => b.onclick = () => openHallazgo(b.dataset.h));
+  if ($('#zipAll')) $('#zipAll').onclick = () => zipInformes(list, informeObs, S.mod === 'obs' ? 'Observaciones HSE' : 'Hallazgos', h => `${h.folio} - ${h.trabajador || h.equipo || ''}`);
 }
 
 function openHallazgo(id) {
@@ -830,7 +831,7 @@ function renderHistorial() {
   $('#main').innerHTML = `<section class="view wide">
     ${flBar('hist', all, 'fecha de la inspección')}
     <input class="search" id="iq" placeholder="Buscar por trabajador, empresa, supervisor, folio, fecha…" value="${esc(S.iQuery || '')}">
-    <p class="mut sm">${list.length} de ${all.length} inspección(es)</p>
+    <div class="row zipr"><span class="mut sm">${list.length} de ${all.length} inspección(es)</span>${canView() && list.length ? '<button class="btn sm pri" id="zipAll">⬇ Descargar todos (ZIP)</button>' : ''}</div>
     ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${canView() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
       ${list.map(r => { const c = counts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-i="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.trabajador)}</td><td>${esc(r.empresa)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
         <td class="nowrap"><span class="mini rB">${c.B}</span><span class="mini rR">${c.R}</span><span class="mini rM">${c.M}</span><span class="mini rNA">${c['N/A']}</span></td><td>${nh || '—'}</td>${canView() ? `<td><button class="btn sm pri" data-pdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
@@ -839,6 +840,7 @@ function renderHistorial() {
   bindFl('hist', renderHistorial);
   $('#iq').oninput = e => { S.iQuery = e.target.value; const p = e.target.selectionStart; renderHistorial(); const n = $('#iq'); n.focus(); n.setSelectionRange(p, p); };
   $$('[data-pdf]').forEach(b => b.onclick = e => { e.stopPropagation(); informe(S.Inspecciones.find(x => x.id === b.dataset.pdf)); });
+  if ($('#zipAll')) $('#zipAll').onclick = () => zipInformes(list, informe, 'Inspecciones de EPP', r => `${r.folio} - ${r.trabajador}`);
   $$('[data-i]').forEach(tr => { tr.onclick = () => openInspeccion(tr.dataset.i); tr.onkeydown = e => { if (e.key === 'Enter') openInspeccion(tr.dataset.i); }; });
 }
 function openInspeccion(id) {
@@ -1025,7 +1027,9 @@ function openReportWindow(html) {
   w.document.open(); w.document.write(html); w.document.close();
 }
 // El informe se muestra dentro de la app (así "Cerrar" siempre funciona, también en la app instalada)
+let REP_CAPTURE = null;   // al armar el ZIP, los informes se capturan en lugar de mostrarse
 function openReport(html, t, r) {
+  if (REP_CAPTURE) { REP_CAPTURE(canGPS() ? html : html.replace(/<span>Ubicación del equipo:[^<]*<\/span>/g, '<span></span>')); return; }
   const old = $('#repov'); if (old) old.remove(); else { history.pushState({ rep: 1 }, ''); S.repPushed = true; }
   if (!canGPS()) html = html.replace(/<span>Ubicación del equipo:[^<]*<\/span>/g, '<span></span>');
   const canSign = isRP() && r && !r.firma_rp;
@@ -1272,7 +1276,7 @@ function renderHistSitios(tabs) {
   $('#main').innerHTML = `<section class="view wide">${tabs}
     ${flBar('hists', all, 'fecha de la inspección')}
     <input class="search" id="sq" placeholder="Buscar por actividad, empresa, responsable, supervisor, folio…" value="${esc(S.sQuery || '')}">
-    <p class="mut sm">${list.length} de ${all.length} inspección(es) de sitio</p>
+    <div class="row zipr"><span class="mut sm">${list.length} de ${all.length} inspección(es) de sitio</span>${canView() && list.length ? '<button class="btn sm pri" id="zipAll">⬇ Descargar todos (ZIP)</button>' : ''}</div>
     ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Fecha</th><th>Actividad</th><th>Empresa</th><th>Responsable</th><th>Planta</th><th>Supervisor</th><th>Resultado</th><th>Hallazgos</th>${canView() ? '<th>Informe</th>' : ''}</tr></thead><tbody>
       ${list.map(r => { const c = sCounts(r); const nh = live('Hallazgos').filter(h => h.inspeccion_id === r.id).length; return `<tr data-si="${esc(r.id)}" tabindex="0"><td><b>${esc(r.folio)}</b></td><td>${fmtD(r.fecha)} ${esc(r.hora)}</td><td>${esc(r.actividad)}</td><td>${esc(r.empresa)}</td><td>${esc(r.responsable)}</td><td>${esc(r.planta)}</td><td>${esc(r.supervisor)}</td>
         <td class="nowrap" title="Cumplen · No cumplen · N/A"><span class="mini rB">${c.ok}</span><span class="mini rM">${c.bad}</span><span class="mini rNA">${c.na}</span></td><td>${nh || '—'}</td>${canView() ? `<td><button class="btn sm pri" data-spdf="${esc(r.id)}">PDF</button></td>` : ''}</tr>`; }).join('')}
@@ -1281,6 +1285,7 @@ function renderHistSitios(tabs) {
   bindFl('hists', renderHistorial);
   $('#sq').oninput = e => { S.sQuery = e.target.value; const p = e.target.selectionStart; renderHistorial(); const n = $('#sq'); n.focus(); n.setSelectionRange(p, p); };
   $$('[data-spdf]').forEach(b => b.onclick = e => { e.stopPropagation(); informeSitio(S.Sitios.find(x => x.id === b.dataset.spdf)); });
+  if ($('#zipAll')) $('#zipAll').onclick = () => zipInformes(list, informeSitio, 'Inspecciones de sitio de trabajo', r => `${r.folio} - ${r.actividad}`);
   $$('[data-si]').forEach(tr => { tr.onclick = () => openSitio(tr.dataset.si); tr.onkeydown = e => { if (e.key === 'Enter') openSitio(tr.dataset.si); }; });
 }
 
@@ -1872,7 +1877,7 @@ function renderMitigaciones() {
     <div class="chips filt">${[['Abierta', 'Abiertas'], ['Cerrada', 'Cerradas'], ['todas', 'Todas']].map(([k, t]) => `<button class="chip ${st === k ? 'on' : ''} ${k === 'Abierta' && c.Abierta ? 'alert' : ''}" data-mf="${k}">${t} <span class="n">${c[k]}</span></button>`).join('')}</div>
     ${flBar('mrc', all, 'fecha de identificación')}
     <input class="search" id="mq" placeholder="Buscar por trabajador, empresa, causa, folio…" value="${esc(S.mQuery || '')}">
-    <div class="row"><span class="mut sm">${list.length} mitigación(es)</span>${canView() ? '<button class="btn sm pri" id="xM">Descargar (Excel)</button>' : ''}</div>
+    <div class="row zipr"><span class="mut sm">${list.length} mitigación(es)</span>${canView() ? '<button class="btn sm pri" id="xM">Descargar (Excel)</button>' : ''}${canView() && list.length ? '<button class="btn sm pri" id="zipAll">⬇ Descargar todos (ZIP)</button>' : ''}</div>
     ${list.length ? `<div class="tbl scroll"><table><thead><tr><th>Folio</th><th>Identificación</th><th>Trabajador</th><th>Empresa</th><th>Planta</th><th>Causa</th><th>Estatus</th><th>Tiempo de atención</th><th>Firma RP</th>${canView() ? '<th>Formato</th>' : ''}</tr></thead><tbody>
       ${list.map(m => `<tr data-mi="${esc(m.id)}" tabindex="0"><td><b>${esc(m.folio)}</b></td><td class="nowrap">${fmtD(m.fecha)} ${esc(m.hora)}</td><td>${esc(m.trabajador)}</td><td>${esc(m.empresa)}</td><td>${esc(m.planta)}</td><td class="clampc">${esc(m.causa)}</td><td>${mrcPill(m)}</td><td>${mrcHoras(m) || '—'}</td><td>${rpPill(m)}</td>${canView() ? `<td><button class="btn sm pri" data-mpdf="${esc(m.id)}">PDF</button></td>` : ''}</tr>`).join('')}
     </tbody></table></div>` : `<p class="empty">${all.length ? 'Ninguna mitigación en esta lista.' : 'Aún no hay mitigaciones registradas.'}</p>`}
@@ -1881,6 +1886,7 @@ function renderMitigaciones() {
   bindFl('mrc', renderMitigaciones);
   $('#mq').oninput = e => { S.mQuery = e.target.value; const p = e.target.selectionStart; renderMitigaciones(); const n = $('#mq'); n.focus(); n.setSelectionRange(p, p); };
   $$('[data-mpdf]').forEach(b => b.onclick = e => { e.stopPropagation(); informeMrc(S.Mitigaciones.find(x => x.id === b.dataset.mpdf)); });
+  if ($('#zipAll')) $('#zipAll').onclick = () => zipInformes(list, informeMrc, 'Mitigaciones de riesgos críticos', m => `${m.folio} - ${m.trabajador}`);
   $$('[data-mi]').forEach(tr => { tr.onclick = () => openMrc(tr.dataset.mi); tr.onkeydown = e => { if (e.key === 'Enter') openMrc(tr.dataset.mi); }; });
   if ($('#xM')) $('#xM').onclick = () => { S.repData = { mrc: list }; exportCSV('mitigaciones'); };
 }
@@ -2495,6 +2501,89 @@ async function accDescargarEntradas(P) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = `Accesos PSFV Solem ${P.d}${P.d === addDays(P.h, -1) ? '' : ' al ' + addDays(P.h, -1)}.csv`; document.body.appendChild(a); a.click(); a.remove();
   toast(`Lista descargada: ${rows.length} registro(s)`);
+}
+
+/* ---------------- Descarga de todos los informes en un ZIP ---------------- */
+// Cada informe se arma con el mismo formato que el PDF individual, se convierte a PDF aquí mismo y se agrega al ZIP.
+const loadScript = src => new Promise((ok, no) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = no; document.head.appendChild(t); });
+async function zipLibs() { await loadScript('html2canvas.min.js'); await loadScript('jspdf.umd.min.js'); await loadScript('jszip.min.js'); }
+const DRIVE_RX = /https:\/\/drive\.google\.com\/thumbnail\?id=([\w-]+)(?:&amp;|&)sz=w\d+/g;
+async function inlineFotos(html) {
+  S.fotoCache = S.fotoCache || {};
+  const ids = [...new Set([...html.matchAll(DRIVE_RX)].map(m => m[1]))].filter(id => !(id in S.fotoCache));
+  for (let i = 0; i < ids.length; i += 12) {
+    const part = ids.slice(i, i + 12);
+    try { const r = await api('POST', { action: 'fotosB64', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, ids: part }); part.forEach(id => S.fotoCache[id] = (r.ok && r.fotos[id]) || ''); }
+    catch (e) { part.forEach(id => S.fotoCache[id] = ''); S.zipSinFoto = true; }
+  }
+  return html.replace(DRIVE_RX, (m, id) => S.fotoCache[id] || m);
+}
+async function htmlAPdf(html) {
+  const fr = document.createElement('iframe');
+  fr.style.cssText = 'position:fixed;left:-12000px;top:0;width:860px;height:1100px;border:0;visibility:hidden';
+  document.body.appendChild(fr);
+  try {
+    await new Promise(r => { fr.onload = r; fr.srcdoc = html.replace('</head>', '<style>body>.bar{display:none!important}html,body{background:#fff!important}.page{margin:0!important;box-shadow:none!important;padding:0!important;width:184mm!important;min-height:0!important}</style></head>'); });
+    const d = fr.contentDocument, w = fr.contentWindow;
+    await Promise.all([...d.images].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
+    try { await d.fonts.ready; } catch (e) { }
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'letter', compress: true });
+    let first = true;
+    for (const pg of [...d.querySelectorAll('.page')]) {
+      const R = pg.getBoundingClientRect(), top = R.top + w.scrollY, H = R.height, pxmm = R.width / 184, pageH = 251.4 * pxmm;
+      // Dónde se puede cortar: entre renglones, nunca a la mitad de una fila, foto, firma o renglón de texto
+      const atom = [...pg.querySelectorAll('tr,img,figure,.row,h1,h2,h3,.stitle,.tt,.hd,.sigs>div,.meta,li,p,.rpwrap>*')].map(e => { const b = e.getBoundingClientRect(); return [b.top - R.top, b.bottom - R.top]; });
+      const forced = [...pg.querySelectorAll('.pb')].map(e => e.getBoundingClientRect().top - R.top).filter(y => y > 5);
+      const cand = [...new Set([...pg.querySelectorAll('*')].map(e => Math.round(e.getBoundingClientRect().bottom - R.top)))].sort((a, b) => a - b);
+      const ok = y => !atom.some(([a, b]) => a < y - 1 && b > y + 1);
+      const cuts = []; let y = 0;
+      while (y < H - 2) {
+        const lim = y + pageH, f = forced.find(v => v > y + 5 && v <= lim);
+        let c = f != null ? f : lim >= H ? H : (cand.filter(v => v > y + pageH * 0.3 && v <= lim && ok(v)).pop() || lim);
+        cuts.push([y, c]); y = c;
+      }
+      for (const [a, b] of cuts) {
+        const cv = await html2canvas(pg, { scale: 1.7, backgroundColor: '#ffffff', useCORS: true, logging: false, x: R.left, y: top + a, width: R.width, height: b - a, windowWidth: d.documentElement.scrollWidth, windowHeight: d.documentElement.scrollHeight });
+        if (!first) pdf.addPage(); first = false;
+        pdf.addImage(cv.toDataURL('image/jpeg', 0.88), 'JPEG', 16, 14, 184, (b - a) / pxmm);
+      }
+    }
+    return pdf.output('blob');
+  } finally { fr.remove(); }
+}
+async function zipInformes(list, fn, nombre, fname) {
+  if (S.zipBusy || !list.length) return;
+  if (!navigator.onLine && !confirm('Sin internet las fotografías guardadas en el servidor no se podrán incluir. ¿Continuar?')) return;
+  S.zipBusy = true; S.zipCancel = false; S.zipSinFoto = false;
+  const ov = document.createElement('div'); ov.className = 'zipov';
+  ov.innerHTML = `<div class="zipbox"><h3>Preparando ZIP · ${esc(nombre)}</h3><div class="zipbar"><i style="width:0%"></i></div><p id="zipMsg">Cargando…</p><button class="btn" id="zipNo">Cancelar</button></div>`;
+  document.body.appendChild(ov); $('#zipNo').onclick = () => { S.zipCancel = true; $('#zipMsg').textContent = 'Cancelando…'; };
+  const msg = (t, k) => { $('#zipMsg').textContent = t; ov.querySelector('.zipbar i').style.width = Math.round(k * 100) + '%'; };
+  try {
+    await zipLibs();
+    const zip = new JSZip(), used = new Set(); let n = 0, fallas = 0;
+    for (const r of list) {
+      if (S.zipCancel) break;
+      msg(`Generando ${n + 1} de ${list.length}: ${r.folio || ''}`, n / list.length);
+      let html = null; REP_CAPTURE = h => { html = h; };
+      try { fn(r); } catch (e) { } finally { REP_CAPTURE = null; }
+      if (!html) { fallas++; n++; continue; }
+      try {
+        const blob = await htmlAPdf(await inlineFotos(html));
+        let base = String(fname(r) || r.folio || 'informe').replace(/[\\/:*?"<>|#&']+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90), nm = base, i = 2;
+        while (used.has(nm)) nm = `${base} (${i++})`; used.add(nm);
+        zip.file(nm + '.pdf', blob);
+      } catch (e) { fallas++; }
+      n++;
+    }
+    if (S.zipCancel) { toast('Descarga cancelada'); return; }
+    msg('Comprimiendo…', 1);
+    const out = await zip.generateAsync({ type: 'blob' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(out); a.download = `${nombre} ${today()}.zip`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(`ZIP descargado: ${n - fallas} informe(s)${fallas ? ` · ${fallas} no se pudieron generar` : ''}${S.zipSinFoto ? ' · algunas fotos no se incluyeron (sin conexión)' : ''}`, !!fallas);
+  } catch (e) { toast('No se pudo preparar el ZIP. Intenta de nuevo.', true); }
+  finally { S.zipBusy = false; REP_CAPTURE = null; ov.remove(); }
 }
 
 /* ---------------- usuarios (coordinador) ---------------- */
