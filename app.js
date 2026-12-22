@@ -2160,7 +2160,7 @@ function accItemHtml(e, it) {
   const flags = [it.extranjero === 'Sí' && 'extranjero', it.conductor === 'Sí' && 'conductor', it.especifico === 'Sí' && 'trabajo específico (DC-3)'].filter(Boolean);
   return `<details class="aitem" ${S.accOpen === it.id ? 'open' : ''} data-it="${esc(it.id)}"><summary>${S.fotos[it.id] ? `<img class="athumb" src="${S.fotos[it.id]}" alt="">` : ''}<div class="anm"><b>${esc(it.nombre)}</b><div class="mut sm">${esc(it.detalle || '')}${flags.length ? ' · ' + flags.join(', ') : ''}${it.tipo === 'personal' ? (accOff(e).includes('induccion') ? ' · inducción no requerida' : !it.induccion ? ' · <span class="red">sin inducción</span>' : accIndVence(it) < today() ? ` · <span class="red">inducción vencida (${fmtD(accIndVence(it))})</span>` : ` · inducción ${fmtD(it.induccion)} (vigente hasta ${fmtD(accIndVence(it))})`) : ''}</div></div>
     ${persona ? (st.autorizado ? '<span class="pill pB">Autorizado</span>' : '<span class="pill pM">No autorizado</span>') : accPill(g.s)}</summary>
-    <div class="abody">${accReqRows(e, it, it.tipo)}
+    <div class="abody">${it.tipo === 'personal' ? `<p class="sm"><b>Actividades que realizará:</b> ${it.actividades ? esc(it.actividades) : '<span class="red">sin capturar</span>'}</p>` : ''}${accReqRows(e, it, it.tipo)}
       ${!st.autorizado && persona ? `<p class="sm red">Falta para autorizar: ${st.motivos.map(esc).join(' · ')}</p>` : ''}
       ${g.s === 'Completo' && !isVis() ? `<div class="row wrap"><button class="btn sm pri" data-qr="${esc(it.id)}">QR de acceso</button><span class="mut sm">Documentación completa: descarga el QR para el lector de caseta.</span></div>` : ''}
       ${canRev() ? `<div class="row wrap">${it.tipo === 'personal' ? `<button class="btn sm" data-ind="${esc(it.id)}">${it.induccion ? 'Cambiar fecha de inducción' : 'Registrar inducción'}</button>` : ''}<button class="btn sm" data-ied="${esc(it.id)}">Editar datos</button><button class="btn sm danger" data-idel="${esc(it.id)}">Quitar</button></div>` : ''}
@@ -2205,6 +2205,7 @@ function accItemForm(e, it) {
   const t = it.tipo, p = t === 'personal', v = t === 'visita';
   const f = [{ k: 'nombre', label: p || v ? 'Nombre completo' : t === 'vehiculo' ? 'Marca, modelo y color' : 'Equipo / maquinaria', v: it.nombre, req: true },
   { k: 'detalle', label: p ? 'Puesto' : v ? 'Motivo de la visita' : t === 'vehiculo' ? 'Placas' : 'Número de serie', v: it.detalle }];
+  if (p) f.push({ k: 'actividades', label: 'Actividades que realizará el trabajador (sirve para determinar si requiere DC-3 y de qué)', type: 'textarea', v: it.actividades, req: true });
   if (p || v) f.push({ k: 'extranjero', label: '¿Es extranjero(a)?', type: 'select', opts: ['No', 'Sí'], v: it.extranjero || 'No' });
   if (p) f.push({ k: 'conductor', label: '¿Conducirá un vehículo?', type: 'select', opts: ['No', 'Sí'], v: it.conductor || 'No' }, { k: 'especifico', label: '¿Realizará un trabajo específico que requiere DC-3?', type: 'select', opts: ['No', 'Sí'], v: it.especifico || 'No' });
   formModal(it.id ? 'Editar' : 'Agregar ' + ACC_TIPO1[t].toLowerCase(), f, async val => {
