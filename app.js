@@ -2171,16 +2171,17 @@ function accReqRows(e, it, grupo) {
   return accReqsFor(grupo, it).map(r => {
     const key = it ? r.k : grupo + ':' + r.k, st = accDocState(docs, e.id, it ? it.id : '', key), d = st.d;
     if (!it && off.includes(key)) return `<div class="areq off"><div class="t">${esc(r.n)}</div><div class="a"><span class="pill pA">No requerido</span>${isCoord() ? `<button class="btn sm" data-off="${esc(key)}">Habilitar</button>` : ''}</div></div>`;
-    return `<div class="areq"><div class="t">${esc(r.n)}${r.opt ? ' <span class="mut sm">(opcional / si aplica)</span>' : ''}
+    const mx = accReqMax(r), nf = d ? (String(d.archivo || '').split(',').filter(String).length || 1) : 0;
+    return `<div class="areq"><div class="t">${esc(r.n)}${r.opt ? ' <span class="mut sm">(opcional / si aplica)</span>' : ''}${mx > 1 ? ` <span class="mut sm">(hasta ${mx} archivos)</span>` : ''}
         ${d ? `<div class="mut sm">${esc(d.nombre_archivo)} · ${esc(d.subido_por)} · ${fmtDT(d.subido_en)}${d.vence_dec ? ` · vigencia indicada: <b>${vigTxt(d.vence_dec)}</b>` : ''}${d.vence ? ` · aceptado hasta ${fmtD(d.vence)}` : ''}${d.revisor ? ` · revisó ${esc(d.revisor)}` : ''}</div>` : ''}
         ${st.s === 'Rechazado' && d.motivo ? `<div class="sm red">Motivo: ${esc(d.motivo)}</div>` : ''}</div>
       <div class="a">${r.opt && st.s === 'Falta' ? '<span class="pill pA">Opcional</span>' : accPill(st.s)}
-        ${d && rev ? `<button class="btn sm" data-dv="${esc(d.id)}">Ver</button>` : ''}
+        ${d && rev ? `<button class="btn sm" data-dv="${esc(d.id)}">${nf > 1 ? `Ver (${nf})` : 'Ver'}</button>` : ''}
         ${d && rev && d.estado !== 'Aprobado' ? `<button class="btn sm ok" data-dok="${esc(d.id)}">Aceptar</button>` : ''}
         ${d && rev && d.estado !== 'Rechazado' ? `<button class="btn sm danger" data-dno="${esc(d.id)}">Rechazar</button>` : ''}
         ${!it && isCoord() ? `<button class="btn sm" data-off="${esc(key)}" title="La empresa ya no tendrá que entregar este documento">Deshabilitar</button>` : ''}
         ${rev && r.foto ? `<button class="btn sm pri" data-cam="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}">📷 Tomar foto</button>` : ''}
-        ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden accept="${r.foto ? 'image/*' : 'application/pdf,image/*'}" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
+        ${rev ? `<label class="btn sm">${d ? 'Subir otro' : 'Subir'}<input type="file" hidden${mx > 1 ? ' multiple' : ''} accept="${r.foto ? 'image/*' : 'application/pdf,image/*'}" data-up="${esc(key)}" data-ui="${esc(it ? it.id : '')}" data-ue="${esc(e.id)}"></label>` : ''}</div></div>`;
   }).join('');
 }
 function bindAccRows(e) {
@@ -2189,7 +2190,7 @@ function bindAccRows(e) {
   $$('[data-dok]').forEach(b => b.onclick = () => accAceptar(b.dataset.dok));
   $$('[data-dno]').forEach(b => b.onclick = () => accRechazar(b.dataset.dno));
   $$('[data-qr]').forEach(b => b.onclick = () => accQrModal(b.dataset.qr));
-  $$('[data-up]').forEach(inp => inp.onchange = () => { if (inp.files[0]) accSubir(inp.dataset.ue, inp.dataset.ui, inp.dataset.up, inp.files[0]); });
+  $$('[data-up]').forEach(inp => inp.onchange = () => { const fs = [...inp.files]; inp.value = ''; if (fs.length) accSubir(inp.dataset.ue, inp.dataset.ui, inp.dataset.up, fs); });
   // Fotografía tomada en el momento con la cámara (teléfono o cámara de la PC)
   $$('[data-cam]').forEach(b => b.onclick = async () => {
     let c = await cameraModal(); if (c === 'cancel') return; if (!c) c = await cameraInputFallback(); if (!c || c === 'cancel') return;
@@ -2245,26 +2246,29 @@ function accPedirVigencia(nombre) {
     $('#mCancel').onclick = () => { closeModal(); res(null); };
   });
 }
-async function accSubir(empId, itemId, req, file) {
+async function accSubir(empId, itemId, req, files) {
+  files = Array.isArray(files) ? files : [files];
   if (!navigator.onLine) return toast('Para subir documentos se necesita internet', true);
-  if (file.size > 20 * 1024 * 1024) return toast('El archivo pesa más de 20 MB', true);
-  const it = itemId ? live('AccItems').find(i => i.id === itemId) : null, rq = it ? (ACC_REQS[it.tipo] || []).find(r => r.k === req) : null, esFoto = !!(rq && rq.foto);
-  if (esFoto && !/^image\//.test(file.type)) return toast('La fotografía debe ser una imagen', true);
+  const it = itemId ? live('AccItems').find(i => i.id === itemId) : null, rq = it ? (ACC_REQS[it.tipo] || []).find(r => r.k === req) : null, esFoto = !!(rq && rq.foto), mx = accReqMax(rq);
+  if (files.length > mx) return toast(mx > 1 ? `En este requisito puedes subir hasta ${mx} archivos (seleccionaste ${files.length})` : 'Selecciona un solo archivo', true);
+  if (files.some(f => f.size > 20 * 1024 * 1024)) return toast('Un archivo pesa más de 20 MB', true);
+  if (esFoto && !/^image\//.test(files[0].type)) return toast('La fotografía debe ser una imagen', true);
   const vence_dec = esFoto ? '' : await accPedirVigencia(reqName(it, req));
   if (vence_dec === null) return;
-  toast('Subiendo ' + file.name + '…');
+  toast(files.length > 1 ? `Subiendo ${files.length} archivos…` : 'Subiendo ' + files[0].name + '…');
   try {
-    const data = await fileToData(file), thumb = esFoto ? await fotoThumb(file) : '';
-    const r = await api('POST', { action: 'accSubir', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, empresa_id: empId, item_id: itemId, req, nombre: file.name, data, vence_dec, thumb });
+    const data = []; for (const f of files) data.push(await fileToData(f));
+    const thumb = esFoto ? await fotoThumb(files[0]) : '';
+    const r = await api('POST', { action: 'accSubir', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, empresa_id: empId, item_id: itemId, req, nombre: files.length > 1 ? files.map(f => f.name) : files[0].name, data: files.length > 1 ? data : data[0], vence_dec, thumb });
     if (r.ok && esFoto) { S.fotos[itemId] = thumb; await DB.put('AccFotos', { id: itemId, empresa_id: empId, foto: thumb, actualizado_en: nowISO(), eliminado: '' }); }
     if (!r.ok) return toast(r.error === 'pin' ? 'Vuelve a entrar con tu PIN' : r.error, true);
-    await DB.put('AccDocs', r.rec); S.AccDocs.push(r.rec); toast('Documento subido: queda por revisar'); render();
+    await DB.put('AccDocs', r.rec); S.AccDocs.push(r.rec); toast(files.length > 1 ? `${files.length} archivos subidos: quedan por revisar` : 'Documento subido: queda por revisar'); render();
   } catch (e) { toast('No se pudo subir, intenta de nuevo', true); }
 }
-async function accVer(docId) {
+async function accVer(docId, idx) {
   if (!navigator.onLine) return toast('Para ver el archivo se necesita internet', true);
   toast('Abriendo documento…');
-  const r = await api('POST', { action: 'accArchivo', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, id: docId }).catch(() => null);
+  const r = await api('POST', { action: 'accArchivo', token: CFG.TOKEN, user: S.me.nombre, pin: S.pin, id: docId, idx: idx || 0 }).catch(() => null);
   if (!r || !r.ok) return toast((r && r.error) || 'No se pudo abrir el archivo', true);
   const bin = atob(r.data), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
   const url = URL.createObjectURL(new Blob([u8], { type: r.mime }));
@@ -2272,12 +2276,14 @@ async function accVer(docId) {
   const isPdf = /pdf/.test(r.mime), mobile = matchMedia('(pointer:coarse)').matches;
   const old = $('#repov'); if (old) old.remove(); else { history.pushState({ rep: 1 }, ''); S.repPushed = true; }
   const ov = document.createElement('div'); ov.id = 'repov'; ov.className = 'repov';
-  ov.innerHTML = `<div class="repbar"><a class="btn pri" href="${url}" download="${esc(r.nombre || 'documento')}">Descargar</a>
+  ov.innerHTML = `<div class="repbar">${r.n > 1 ? `<button class="btn" id="vPrev" ${r.idx ? '' : 'disabled'}>◀</button><b class="vnum">Archivo ${r.idx + 1} de ${r.n}</b><button class="btn" id="vNext" ${r.idx < r.n - 1 ? '' : 'disabled'}>▶</button>` : ''}<a class="btn pri" href="${url}" download="${esc(r.nombre || 'documento')}">Descargar</a>
     ${canRev() && d.estado !== 'Aprobado' ? '<button class="btn ok" id="vOk">Aceptar</button>' : ''}${canRev() && d.estado !== 'Rechazado' ? '<button class="btn danger" id="vNo">Rechazar</button>' : ''}
     <button class="btn" id="repClose">Cerrar</button></div>
     ${isPdf && mobile ? `<div class="vpdf"><p>${esc(r.nombre)}</p><a class="btn pri" href="${url}" target="_blank" rel="noopener">Abrir PDF</a></div>` : isPdf ? `<iframe src="${url}" title="Documento"></iframe>` : `<div class="vimg"><img src="${url}" alt=""></div>`}`;
   document.body.appendChild(ov); document.body.classList.add('noscroll');
   $('#repClose').onclick = () => { closeReport(); URL.revokeObjectURL(url); };
+  if ($('#vPrev')) $('#vPrev').onclick = () => { URL.revokeObjectURL(url); accVer(docId, r.idx - 1); };
+  if ($('#vNext')) $('#vNext').onclick = () => { URL.revokeObjectURL(url); accVer(docId, r.idx + 1); };
   if ($('#vOk')) $('#vOk').onclick = () => { closeReport(); accAceptar(docId); };
   if ($('#vNo')) $('#vNo').onclick = () => { closeReport(); accRechazar(docId); };
 }

@@ -25,19 +25,19 @@ var ACC_REQS = {
   ],
   personal: [
     { k: 'foto', n: 'Fotografía reciente de la persona (de frente, rostro descubierto, tipo credencial)', foto: 1 },
-    { k: 'imss', n: 'Alta IMSS y/o vigencia de derechos y SUA con su comprobante de pago más reciente', cond: 'nacional' },
+    { k: 'imss', n: 'Alta IMSS y/o vigencia de derechos y SUA con su comprobante de pago más reciente', cond: 'nacional', max: 3 },
     { k: 'gmm_int', n: 'Póliza de seguro de gastos médicos internacional', cond: 'extranjero' },
     { k: 'migratorio', n: 'Documentación del trámite para realizar actividades en México (SRE)', cond: 'extranjero' },
     { k: 'id', n: 'Identificación oficial con fotografía (INE / pasaporte)' },
-    { k: 'medico', n: 'Certificado médico reciente: "apto para laborar", tipo de sangre, alergias y enfermedades crónicas' },
+    { k: 'medico', n: 'Certificado médico reciente: "apto para laborar", alergias y enfermedades crónicas' },
     { k: 'epp', n: 'Comprobante de recepción de EPP y EPPE' },
-    { k: 'dc3', n: 'Constancia de habilidades laborales DC-3 (trabajo específico)', cond: 'especifico' },
+    { k: 'dc3', n: 'Constancia de habilidades laborales DC-3 (trabajo específico)', cond: 'especifico', max: 10 },
     { k: 'licencia', n: 'Licencia de conducir', cond: 'conductor' }
   ],
   visita: [
     { k: 'foto', n: 'Fotografía reciente de la persona (de frente, rostro descubierto, tipo credencial)', foto: 1 },
     { k: 'id', n: 'Identificación oficial con fotografía (INE / pasaporte)' },
-    { k: 'imss', n: 'Alta del IMSS y/o SUA con su comprobante de pago más reciente', cond: 'nacional' },
+    { k: 'imss', n: 'Alta del IMSS y/o SUA con su comprobante de pago más reciente', cond: 'nacional', max: 3 },
     { k: 'gmm_int', n: 'Póliza de seguro de gastos médicos internacional', cond: 'extranjero' }
   ],
   vehiculo: [
@@ -52,11 +52,13 @@ var ACC_REQS = {
     { k: 'titulo', n: 'Título de propiedad' },
     { k: 'poliza_rc', n: 'Póliza de responsabilidad civil' },
     { k: 'mantto', n: 'Mantenimiento de la maquinaria (bitácora o documento que lo acredite)' },
-    { k: 'dc3_op', n: 'DC-3 de manejo de maquinaria pesada del operador', opt: 1 }
+    { k: 'dc3_op', n: 'DC-3 de manejo de maquinaria pesada del operador', max: 10 }
   ]
 };
 // Por ahora NO se pide la documentación de la empresa ni la técnica (solo personal, visitas, vehículos y maquinaria). Cambiar a true para activarla.
 var ACC_DOCS_EMPRESA = false;
+// Número máximo de archivos que se pueden subir juntos en un requisito (por omisión, 1)
+function accReqMax(r) { return (r && r.max) || 1; }
 var ACC_TIPOS = { personal: 'Personal', visita: 'Visitas', vehiculo: 'Vehículos', maquinaria: 'Maquinaria' };
 var ACC_TIPO1 = { personal: 'Persona', visita: 'Visita', vehiculo: 'Vehículo', maquinaria: 'Maquinaria' };
 
